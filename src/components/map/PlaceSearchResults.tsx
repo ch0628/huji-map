@@ -12,6 +12,7 @@ export interface PlaceSearchResultsProps {
   readonly restroomResults?: readonly PublicRestroomSummary[];
   readonly query: string;
   readonly partialWarning?: string | null;
+  readonly errorMessage?: string | null;
   readonly onSelect: (place: PlaceSearchResult) => void;
   readonly onSelectRestroom?: (restroom: PublicRestroomSummary) => void;
   readonly onRetry?: () => void;
@@ -28,6 +29,7 @@ export default function PlaceSearchResults({
   restroomResults = [],
   query,
   partialWarning,
+  errorMessage,
   onSelect,
   onSelectRestroom,
   onRetry,
@@ -66,7 +68,7 @@ export default function PlaceSearchResults({
           role="alert"
           className="flex items-center justify-between gap-2 px-3 py-3 text-xs text-red-700 dark:text-red-300"
         >
-          <span>검색에 실패했습니다. 지도는 그대로 유지됩니다.</span>
+          <span>{errorMessage || "검색에 실패했습니다. 지도는 그대로 유지됩니다."}</span>
           {onRetry && (
             <button
               type="button"

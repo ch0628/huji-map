@@ -11,6 +11,7 @@
  */
 
 import { isKakaoSdkLoaded, getKakaoMapApiKey, loadKakaoMapSdk } from "./kakao-sdk";
+import { isKakaoQuotaOrRateLimitError } from "./kakao-quota";
 import type { MapBounds } from "./types";
 import type {
   PublicRestroomCandidateSummary,
@@ -281,6 +282,17 @@ export class KakaoRateLimitError extends Error {
     super(message);
     this.name = "KakaoRateLimitError";
   }
+}
+
+function isKakaoRateLimitOrQuotaError(err: unknown): boolean {
+  return err instanceof KakaoRateLimitError || isKakaoQuotaOrRateLimitError(err);
+}
+
+function isSignalAbortError(err: unknown, signal?: AbortSignal): boolean {
+  return (
+    Boolean(signal?.aborted) ||
+    (err instanceof DOMException && err.name === "AbortError")
+  );
 }
 
 function normalizeMatchText(value: string | null | undefined): string {
@@ -663,7 +675,7 @@ async function createDefaultKakaoAdapters(): Promise<{
       places.keywordSearch(
         query,
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
-        (result: any[], status: string, pagination?: any) => {
+        (result: any, status: string, pagination?: any) => {
           if (status === Status.OK) {
             resolve({
               hits: result.map(mapPlaceHit),
@@ -683,6 +695,15 @@ async function createDefaultKakaoAdapters(): Promise<{
               currentPage: page,
               totalCount: 0,
             });
+          } else if (
+            isKakaoQuotaOrRateLimitError(result) ||
+            isKakaoQuotaOrRateLimitError(status)
+          ) {
+            reject(
+              new KakaoRateLimitError(
+                "카카오 API 요청 한도 초과(400/-10/429)로 검색을 중단합니다."
+              )
+            );
           } else {
             reject(new Error(`Kakao Places error: ${status}`));
           }
@@ -709,10 +730,10 @@ async function createDefaultKakaoAdapters(): Promise<{
       geocoder.addressSearch(
         address,
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
-        (result: any[], status: string) => {
+        (result: any, status: string) => {
           if (status === Status.OK) {
             resolve(
-              result.map((r) => ({
+              result.map((r: any) => ({
                 roadAddress: String(r.road_address?.address_name ?? ""),
                 jibunAddress: String(r.address?.address_name ?? r.address_name ?? ""),
                 lat: Number(r.y),
@@ -721,6 +742,15 @@ async function createDefaultKakaoAdapters(): Promise<{
             );
           } else if (status === Status.ZERO_RESULT) {
             resolve([]);
+          } else if (
+            isKakaoQuotaOrRateLimitError(result) ||
+            isKakaoQuotaOrRateLimitError(status)
+          ) {
+            reject(
+              new KakaoRateLimitError(
+                "카카오 API 요청 한도 초과(400/-10/429)로 검색을 중단합니다."
+              )
+            );
           } else {
             reject(new Error(`Kakao Geocoder error: ${status}`));
           }
@@ -900,14 +930,8 @@ export async function resolveDirectKakaoRestroomsInBounds(
   let quotaExceeded = false;
   let retryAfterMs = 0;
 
-  const isRateLimit = (err: unknown): boolean => {
-    if (err instanceof KakaoRateLimitError) return true;
-    const msg = err instanceof Error ? err.message : String(err);
-    return /429|TOO_MANY_REQUESTS|QUOTA|RATE_LIMIT/i.test(msg);
-  };
-  const isAbort = (err: unknown): boolean =>
-    Boolean(signal?.aborted) ||
-    (err instanceof DOMException && err.name === "AbortError");
+  const isRateLimit = (err: unknown): boolean => isKakaoRateLimitOrQuotaError(err);
+  const isAbort = (err: unknown): boolean => isSignalAbortError(err, signal);
 
   for (const { kw, page } of pendingKeywords) {
     if (signal?.aborted) {
@@ -1167,14 +1191,9 @@ export async function resolveViewportCandidatesWithKakao(
   let quotaExceeded = false;
   let retryAfterMs = 0;
 
-  const isRateLimit = (err: unknown): boolean => {
-    if (err instanceof KakaoRateLimitError) return true;
-    const msg = err instanceof Error ? err.message : String(err);
-    return /429|TOO_MANY_REQUESTS|QUOTA|RATE_LIMIT/i.test(msg);
-  };
+  const isRateLimit = (err: unknown): boolean => isKakaoRateLimitOrQuotaError(err);
 
-  const isAbort = (err: unknown): boolean =>
-    Boolean(signal?.aborted) || (err instanceof DOMException && err.name === "AbortError");
+  const isAbort = (err: unknown): boolean => isSignalAbortError(err, signal);
 
   const runKeywordSearchOnce = async (placeQuery: string): Promise<RawKakaoPlaceHit[]> => {
     const key = normalizeMatchText(placeQuery);

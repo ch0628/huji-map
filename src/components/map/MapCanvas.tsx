@@ -12,7 +12,12 @@ import {
   DEFAULT_ZOOM_LEVEL,
 } from "@/lib/maps/types";
 import { KakaoMapProvider } from "@/lib/maps/kakao-provider";
-import { getKakaoMapApiKey } from "@/lib/maps/kakao-sdk";
+import { getKakaoMapApiKey, isKakaoSdkLoaded } from "@/lib/maps/kakao-sdk";
+import {
+  ClientQuotaReserveRequest,
+  ClientQuotaReserveResponse,
+  reserveKakaoQuotaFromClient,
+} from "@/lib/maps/kakao-quota";
 
 export interface MapCanvasProps {
   readonly center?: LatLng;
@@ -23,6 +28,11 @@ export interface MapCanvasProps {
   readonly className?: string;
   /** 커스텀 지도 제공자 주입 (테스트 및 Google Maps 교체 지원) */
   readonly providerFactory?: () => MapProvider;
+  /** 지도 SDK 로드 전 앱 전체 쿼터 확인·예약 어댑터 */
+  readonly quotaReserveFn?: (
+    req: ClientQuotaReserveRequest,
+    signal?: AbortSignal
+  ) => Promise<ClientQuotaReserveResponse>;
   /** 지도 초기화 완료 콜백 */
   readonly onMapReady?: (provider: MapProvider) => void;
   readonly onCenterChanged?: (center: LatLng) => void;
@@ -40,6 +50,7 @@ export default function MapCanvas({
   markers = [],
   className = "w-full h-full min-h-[360px]",
   providerFactory,
+  quotaReserveFn = reserveKakaoQuotaFromClient,
   onMapReady,
   onCenterChanged,
   onBoundsChanged,
@@ -80,6 +91,25 @@ export default function MapCanvas({
     updateStatus("loading");
 
     try {
+      // 실제 카카오 지도 SDK 스크립트를 로드하기 전 앱 전체 일일/월간 무료 쿼터 사전 확인
+      if (!providerFactory && !isKakaoSdkLoaded()) {
+        const sdkQuota = await quotaReserveFn({
+          kind: "map_sdk",
+          keywordCalls: 0,
+          addressCalls: 0,
+          mapSdkCalls: 1,
+        });
+        if (!isMountedRef.current) return;
+        if (!sdkQuota.allowed) {
+          updateStatus(
+            "error",
+            sdkQuota.message ||
+              "서비스 무료 지도 호출 한도에 도달해 지도를 표시할 수 없습니다. 아래 목록에서 공식 DB 화장실을 확인해 주세요."
+          );
+          return;
+        }
+      }
+
       const provider = providerFactory
         ? providerFactory()
         : new KakaoMapProvider();

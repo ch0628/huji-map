@@ -3,6 +3,7 @@ import React from "react";
 import { describe, expect, it, vi, beforeEach, afterEach } from "vitest";
 import { render, screen, fireEvent, waitFor, cleanup, act } from "@testing-library/react";
 import MapDiscoveryClient from "@/components/map/MapDiscoveryClient";
+import MapCanvas from "@/components/map/MapCanvas";
 import {
   createCandidateResolverSessionState,
   createDirectSearchViewportCursor,
@@ -11,7 +12,17 @@ import {
   resolveViewportCandidatesWithKakao,
   KakaoRateLimitError,
 } from "@/lib/maps/candidate-resolver";
-import { reserveKakaoApiQuota } from "@/lib/maps/kakao-quota";
+import {
+  KakaoQuotaBlockedError,
+  isKakaoQuotaOrRateLimitError,
+  reserveKakaoApiQuota,
+} from "@/lib/maps/kakao-quota";
+import { searchKakaoPlaces } from "@/lib/maps/place-search";
+import { searchKakaoAddresses } from "@/lib/maps/address-search";
+import {
+  KAKAO_SDK_SCRIPT_ID,
+  resetKakaoSdkStateForTesting,
+} from "@/lib/maps/kakao-sdk";
 import { listViewportUnlocatedCandidates } from "@/lib/restrooms/candidate-service";
 import type { MapBounds, MapProvider, MarkerOptions } from "@/lib/maps/types";
 import type { PublicRestroomCandidateSummary, PublicRestroomSummary } from "@/lib/restrooms/types";
@@ -623,5 +634,329 @@ describe("TASK 5 — 카카오 직접 검색, 판교 원인 수정, 시간 기�
         "무료 검색 한도 도달"
       );
     });
+  });
+});
+
+describe("6. 상단 장소 검색·점주 주소 검색·지도 SDK 사전 예약 및 HTTP 400(-10) 보호", () => {
+  const originalEnv = process.env;
+
+  beforeEach(() => {
+    process.env = { ...originalEnv };
+    resetKakaoSdkStateForTesting();
+    document.head.innerHTML = "";
+    delete (window as any).kakao;
+  });
+
+  afterEach(() => {
+    cleanup();
+    process.env = originalEnv;
+    resetKakaoSdkStateForTesting();
+    delete (window as any).kakao;
+    vi.restoreAllMocks();
+  });
+
+  it("상단 장소 검색은 호출 전 keywordCalls:1을 사전 예약하고, 차단 시 카카오 SDK를 호출하지 않는다", async () => {
+    const keywordSearch = vi.fn((_q: string, cb: (data: any[], status: string) => void) => {
+      cb(
+        [
+          {
+            id: "k-place-1",
+            place_name: "판교역 신분당선",
+            road_address_name: "경기도 성남시 분당구 판교역로 160",
+            category_group_name: "지하철역",
+            x: "127.1112",
+            y: "37.3947",
+          },
+        ],
+        "OK"
+      );
+    });
+
+    (window as any).kakao = {
+      maps: {
+        Map: vi.fn(),
+        services: {
+          Status: { OK: "OK", ZERO_RESULT: "ZERO_RESULT", ERROR: "ERROR" },
+          Places: vi.fn(function (this: any) {
+            return { keywordSearch };
+          }),
+        },
+      },
+    };
+
+    const allowedReserve = vi.fn(async () => ({ allowed: true }));
+    const results = await searchKakaoPlaces("판교역", {
+      quotaReserveFn: allowedReserve,
+    });
+    expect(allowedReserve).toHaveBeenCalledWith(
+      { kind: "search", keywordCalls: 1, addressCalls: 0 },
+      undefined
+    );
+    expect(keywordSearch).toHaveBeenCalledTimes(1);
+    expect(results).toHaveLength(1);
+    expect(results[0].name).toBe("판교역 신분당선");
+
+    const blockedReserve = vi.fn(async () => ({
+      allowed: false,
+      reason: "quota" as const,
+      message: "서비스 무료 검색 한도에 도달해 공식 DB 화장실만 표시합니다.",
+    }));
+
+    await expect(
+      searchKakaoPlaces("강남역", { quotaReserveFn: blockedReserve })
+    ).rejects.toThrow(KakaoQuotaBlockedError);
+    // 차단 후 추가 keywordSearch 호출 없음
+    expect(keywordSearch).toHaveBeenCalledTimes(1);
+  });
+
+  it("점주 주소 검색은 addressCalls:1 사전 예약 후 지오코딩을 실행하고, fallback 장소 검색 시 keywordCalls:1을 추가 예약한다", async () => {
+    const addressSearch = vi
+      .fn()
+      .mockImplementationOnce((_q: string, cb: (data: any[], status: string) => void) => {
+        cb(
+          [
+            {
+              road_address: {
+                address_name: "경기도 수원시 팔달구 매산로 1",
+                building_name: "수원역빌딩",
+              },
+              address: { address_name: "경기도 수원시 팔달구 매산로1가 18" },
+              x: "127.0012",
+              y: "37.2661",
+            },
+          ],
+          "OK"
+        );
+      })
+      .mockImplementationOnce((_q: string, cb: (data: any[], status: string) => void) => {
+        cb([], "ZERO_RESULT");
+      });
+
+    const keywordSearch = vi.fn((_q: string, cb: (data: any[], status: string) => void) => {
+      cb(
+        [
+          {
+            id: "place-fallback-1",
+            place_name: "판교역 프라자",
+            road_address_name: "경기도 성남시 분당구 판교역로 150",
+            address_name: "경기도 성남시 분당구 삼평동 660",
+            x: "127.1105",
+            y: "37.3951",
+          },
+        ],
+        "OK"
+      );
+    });
+
+    (window as any).kakao = {
+      maps: {
+        Map: vi.fn(),
+        services: {
+          Status: { OK: "OK", ZERO_RESULT: "ZERO_RESULT", ERROR: "ERROR" },
+          Geocoder: vi.fn(function (this: any) {
+            return { addressSearch };
+          }),
+          Places: vi.fn(function (this: any) {
+            return { keywordSearch };
+          }),
+        },
+      },
+    };
+
+    const reserveFn = vi.fn(async () => ({ allowed: true }));
+
+    // 1) 도로명 지오코딩 성공: addressCalls:1만 차감
+    const res1 = await searchKakaoAddresses("매산로 1", {
+      quotaReserveFn: reserveFn,
+    });
+    expect(res1).toHaveLength(1);
+    expect(reserveFn).toHaveBeenCalledTimes(1);
+    expect(reserveFn).toHaveBeenNthCalledWith(
+      1,
+      { kind: "search", keywordCalls: 0, addressCalls: 1 },
+      undefined
+    );
+
+    // 2) 지오코딩 ZERO_RESULT 후 장소 fallback: addressCalls:1 + keywordCalls:1 순차 예약
+    const res2 = await searchKakaoAddresses("판교역 프라자", {
+      quotaReserveFn: reserveFn,
+    });
+    expect(res2).toHaveLength(1);
+    expect(res2[0].source).toBe("place");
+    expect(reserveFn).toHaveBeenCalledTimes(3);
+    expect(reserveFn).toHaveBeenNthCalledWith(
+      2,
+      { kind: "search", keywordCalls: 0, addressCalls: 1 },
+      undefined
+    );
+    expect(reserveFn).toHaveBeenNthCalledWith(
+      3,
+      { kind: "search", keywordCalls: 1, addressCalls: 0 },
+      undefined
+    );
+
+    // 3) 한도 초과 차단 시 geocoder 호출 안 함
+    const callsBeforeBlock = addressSearch.mock.calls.length;
+    await expect(
+      searchKakaoAddresses("서울역", {
+        quotaReserveFn: async () => ({
+          allowed: false,
+          reason: "rate_limit",
+          message: "단시간 검색 요청이 많습니다.",
+        }),
+      })
+    ).rejects.toThrow("단시간 검색 요청이 많습니다.");
+    expect(addressSearch.mock.calls.length).toBe(callsBeforeBlock);
+  });
+
+  it("카카오 HTTP 400(code -10, RequestThrottled, API limit exceeded) 응답을 쿼터/제한 오류로 감지하고 쿨다운 보호한다", async () => {
+    expect(
+      isKakaoQuotaOrRateLimitError({
+        status: 400,
+        errorType: "RequestThrottled",
+        code: -10,
+        msg: "API limit has been exceeded.",
+      })
+    ).toBe(true);
+    expect(
+      isKakaoQuotaOrRateLimitError(
+        new Error("Kakao HTTP 400 code:-10 RequestThrottled")
+      )
+    ).toBe(true);
+    expect(isKakaoQuotaOrRateLimitError(new Error("normal network timeout"))).toBe(
+      false
+    );
+
+    // places/address 어댑터 콜백이 에러 객체(-10)를 전달할 때도 KakaoQuotaBlockedError 변환
+    (window as any).kakao = {
+      maps: {
+        Map: vi.fn(),
+        services: {
+          Status: { OK: "OK", ZERO_RESULT: "ZERO_RESULT", ERROR: "ERROR" },
+          Places: vi.fn(function (this: any) {
+            return {
+              keywordSearch: (_q: string, cb: (d: any, s: string) => void) =>
+                cb(
+                  { status: 400, code: -10, msg: "API limit has been exceeded." },
+                  "ERROR"
+                ),
+            };
+          }),
+          Geocoder: vi.fn(function (this: any) {
+            return {
+              addressSearch: (_q: string, cb: (d: any, s: string) => void) =>
+                cb(
+                  { status: 400, code: -10, msg: "API limit has been exceeded." },
+                  "ERROR"
+                ),
+            };
+          }),
+        },
+      },
+    };
+
+    await expect(
+      searchKakaoPlaces("수원역", {
+        quotaReserveFn: async () => ({ allowed: true }),
+      })
+    ).rejects.toThrow(KakaoQuotaBlockedError);
+    await expect(
+      searchKakaoAddresses("매산로 1", {
+        quotaReserveFn: async () => ({ allowed: true }),
+      })
+    ).rejects.toThrow(KakaoQuotaBlockedError);
+
+    // candidate-resolver 직접 검색 & 후보 검색 모두 HTTP 400 / -10에서 즉시 쿨다운 중단
+    const session = createCandidateResolverSessionState();
+    const directCursor = createDirectSearchViewportCursor();
+    const directRes = await resolveDirectKakaoRestroomsInBounds({
+      bounds: PANGYO_BOUNDS,
+      officialRestrooms: [],
+      sessionState: session,
+      directCursor,
+      directSearchFn: async () => {
+        const err = new Error("API limit has been exceeded.") as Error & {
+          status: number;
+          code: number;
+        };
+        err.status = 400;
+        err.code = -10;
+        throw err;
+      },
+    });
+    expect(directRes.rateLimited).toBe(true);
+    expect(directRes.callsIssued).toBe(1);
+    expect(session.rateLimited).toBe(true);
+  });
+
+  it("MapCanvas는 최초 SDK 스크립트 로드 전 map_sdk 쿼터를 확인하며, 차단 시 스크립트를 주입하지 않고 에러 배너를 표시한다", async () => {
+    process.env.NEXT_PUBLIC_KAKAO_MAP_JS_KEY = "test-kakao-js-key";
+    const reserveSpy = vi.fn(async () => ({
+      allowed: false,
+      reason: "quota" as const,
+      message: "서비스 무료 지도 호출 한도에 도달했습니다.",
+    }));
+
+    render(<MapCanvas quotaReserveFn={reserveSpy} />);
+
+    const banner = await screen.findByTestId("map-error-banner");
+    expect(banner.textContent).toContain("서비스 무료 지도 호출 한도에 도달했습니다.");
+    expect(reserveSpy).toHaveBeenCalledWith({
+      kind: "map_sdk",
+      keywordCalls: 0,
+      addressCalls: 0,
+      mapSdkCalls: 1,
+    });
+    expect(document.getElementById(KAKAO_SDK_SCRIPT_ID)).toBeNull();
+  });
+
+  it("MapDiscoveryClient는 상단 장소 검색 시 quotaReserveFn의 차단 메시지를 표시하고 기존 공식 화장실은 유지한다", async () => {
+    const harness = createMockMapProvider(PANGYO_BOUNDS);
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (url: any) => {
+      const s = String(url);
+      if (s.includes("/api/v1/restrooms/search")) {
+        return new Response(
+          JSON.stringify({ ok: true, data: { items: [], total: 0 } }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        );
+      }
+      return new Response(
+        JSON.stringify({ ok: true, data: { items: [], total: 0, limit: 100, offset: 0 } }),
+        { status: 200, headers: { "Content-Type": "application/json" } }
+      );
+    });
+
+    const quotaReserveFn = vi.fn(async () => ({
+      allowed: false,
+      reason: "quota" as const,
+      message: "무료 검색 한도에 도달해 상단 카카오 장소 검색이 차단되었습니다.",
+    }));
+
+    render(
+      <MapDiscoveryClient
+        providerFactory={() => harness.provider}
+        quotaReserveFn={quotaReserveFn}
+      />
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId("map-search-input")).toBeTruthy();
+    });
+
+    // providerFactory 모드에서는 map_sdk 사전/사후 이중 차감 없음
+    expect(quotaReserveFn).not.toHaveBeenCalled();
+
+    fireEvent.change(screen.getByTestId("map-search-input"), {
+      target: { value: "판교역" },
+    });
+
+    const errBox = await screen.findByTestId("place-search-error");
+    expect(errBox.textContent).toContain(
+      "무료 검색 한도에 도달해 상단 카카오 장소 검색이 차단되었습니다."
+    );
+    expect(quotaReserveFn).toHaveBeenCalledWith(
+      { kind: "search", keywordCalls: 1, addressCalls: 0 },
+      undefined
+    );
   });
 });

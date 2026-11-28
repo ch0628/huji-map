@@ -42,6 +42,8 @@ import {
 } from "@/lib/maps/candidate-resolver";
 import { getKakaoMapApiKey, isKakaoSdkLoaded } from "@/lib/maps/kakao-sdk";
 import {
+  KakaoQuotaBlockedError,
+  isKakaoQuotaOrRateLimitError,
   reserveKakaoQuotaFromClient,
   type ClientQuotaReserveRequest,
   type ClientQuotaReserveResponse,
@@ -224,6 +226,9 @@ export default function MapDiscoveryClient({
   const [searchPartialWarning, setSearchPartialWarning] = useState<
     string | null
   >(null);
+  const [searchErrorMessage, setSearchErrorMessage] = useState<string | null>(
+    null
+  );
   const [pinnedSearchRestroom, setPinnedSearchRestroom] =
     useState<PublicRestroomSummary | null>(null);
   const [searchAnchor, setSearchAnchor] = useState<{
@@ -259,7 +264,6 @@ export default function MapDiscoveryClient({
   const startupGeoRequestIdRef = useRef(0);
   const searchTimerRef = useRef<NodeJS.Timeout | null>(null);
   const quotaRecoveryTimerRef = useRef<NodeJS.Timeout | null>(null);
-  const mapSdkReportedRef = useRef(false);
   const currentMapCenterRef = useRef<LatLng>(SUWON_DEFAULT_CENTER);
   const latestBoundsRef = useRef<MapBounds | null>(null);
   const rawRestroomsRef = useRef<PublicRestroomSummary[]>([]);
@@ -1157,15 +1161,22 @@ export default function MapDiscoveryClient({
         setSearchResults([]);
         setRestroomSearchResults([]);
         setSearchPartialWarning(null);
+        setSearchErrorMessage(null);
         setSearchStatus("idle");
         return;
       }
       setSearchStatus("loading");
       setSearchPartialWarning(null);
+      setSearchErrorMessage(null);
       trackBasicSearchExecuted();
 
+      const executePlaceSearch =
+        placeSearchFn === searchKakaoPlaces
+          ? searchKakaoPlaces(trimmed, { quotaReserveFn })
+          : placeSearchFn(trimmed);
+
       const [placeRes, restroomRes] = await Promise.allSettled([
-        placeSearchFn(trimmed),
+        executePlaceSearch,
         restroomSearchFn(trimmed),
       ]);
 
@@ -1177,6 +1188,14 @@ export default function MapDiscoveryClient({
 
       const placeFailed = placeRes.status === "rejected";
       const restroomFailed = restroomRes.status === "rejected";
+      const placeReason = placeRes.status === "rejected" ? placeRes.reason : null;
+      const isPlaceQuotaError =
+        placeReason instanceof KakaoQuotaBlockedError ||
+        isKakaoQuotaOrRateLimitError(placeReason);
+      const placeErrorText =
+        isPlaceQuotaError && placeReason instanceof Error && placeReason.message
+          ? placeReason.message
+          : null;
 
       if (
         (placeFailed && restroomFailed) ||
@@ -1187,13 +1206,16 @@ export default function MapDiscoveryClient({
         setSearchResults([]);
         setRestroomSearchResults([]);
         setSearchPartialWarning(null);
+        setSearchErrorMessage(placeErrorText);
         setSearchStatus("error");
         return;
       }
 
       if (placeFailed) {
         setSearchPartialWarning(
-          "카카오 장소 검색에 일시적 오류가 있어 휴지맵 등록 화장실만 표시합니다."
+          placeErrorText
+            ? `${placeErrorText} 휴지맵 등록 화장실만 표시합니다.`
+            : "카카오 장소 검색에 일시적 오류가 있어 휴지맵 등록 화장실만 표시합니다."
         );
       } else if (restroomFailed) {
         setSearchPartialWarning(
@@ -1201,11 +1223,12 @@ export default function MapDiscoveryClient({
         );
       }
 
+      setSearchErrorMessage(null);
       setSearchResults(places);
       setRestroomSearchResults(restrooms);
       setSearchStatus(places.length + restrooms.length > 0 ? "ok" : "empty");
     },
-    [placeSearchFn, restroomSearchFn, trackBasicSearchExecuted]
+    [placeSearchFn, quotaReserveFn, restroomSearchFn, trackBasicSearchExecuted]
   );
 
   // 검색어 입력: 지도는 이동하지 않고 결과 목록만 갱신
@@ -1224,6 +1247,7 @@ export default function MapDiscoveryClient({
         setSearchResults([]);
         setRestroomSearchResults([]);
         setSearchPartialWarning(null);
+        setSearchErrorMessage(null);
         setSearchStatus("idle");
         return;
       }
@@ -1259,6 +1283,7 @@ export default function MapDiscoveryClient({
       setSearchResults([]);
       setRestroomSearchResults([]);
       setSearchPartialWarning(null);
+      setSearchErrorMessage(null);
       setSearchStatus("idle");
       setPinnedSearchRestroom(null);
       setSearchAnchor({ name: place.name, point });
@@ -1289,6 +1314,7 @@ export default function MapDiscoveryClient({
       setSearchResults([]);
       setRestroomSearchResults([]);
       setSearchPartialWarning(null);
+      setSearchErrorMessage(null);
       setSearchStatus("idle");
       setSearchAnchor(null);
       setAnchorMode("center");
@@ -1762,6 +1788,7 @@ export default function MapDiscoveryClient({
             results={searchResults}
             restroomResults={restroomSearchResults}
             partialWarning={searchPartialWarning}
+            errorMessage={searchErrorMessage}
             query={searchKeyword.trim()}
             onSelect={handleSelectPlace}
             onSelectRestroom={handleSelectRestroomResult}
@@ -1881,6 +1908,7 @@ export default function MapDiscoveryClient({
           zoomLevel={zoomLevel}
           markers={markers}
           providerFactory={providerFactory}
+          quotaReserveFn={quotaReserveFn}
           onBoundsChanged={handleBoundsChanged}
           onZoomChanged={handleZoomChanged}
           onMapReady={(provider) => {
@@ -1904,15 +1932,6 @@ export default function MapDiscoveryClient({
               at: Date.now(),
             };
             trackBasicMapOpened();
-            if (!providerFactory && !mapSdkReportedRef.current) {
-              mapSdkReportedRef.current = true;
-              void quotaReserveFn({
-                kind: "map_sdk",
-                keywordCalls: 0,
-                addressCalls: 0,
-                mapSdkCalls: 1,
-              }).catch(() => {});
-            }
             trackMapLoaded({
               zoom: zoomLevel,
               restroomCount: rawRestrooms.length,

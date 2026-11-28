@@ -155,6 +155,76 @@ export interface ClientQuotaReserveResponse {
   message?: string;
 }
 
+export class KakaoQuotaBlockedError extends Error {
+  readonly reason: "rate_limit" | "quota" | "unavailable";
+  readonly status: number;
+
+  constructor(
+    message: string,
+    reason: "rate_limit" | "quota" | "unavailable" = "quota",
+    status = 429
+  ) {
+    super(message);
+    this.name = "KakaoQuotaBlockedError";
+    this.reason = reason;
+    this.status = status;
+  }
+}
+
+const KAKAO_QUOTA_ERROR_MSG_RE =
+  /(?:429|TOO_MANY_REQUESTS|QUOTA|RATE_LIMIT|RequestThrottled|API\s*limit(?:\s+has\s+been)?\s+exceeded|(?:HTTP|status)\s*[:=]?\s*400\b|\bcode\s*[:=]?\s*-10\b|오류\s*코드\s*-10)/i;
+
+/**
+ * 카카오 자체 쿼터 초과 / 요청 제한 응답(HTTP 400 code:-10, HTTP 429 등) 여부를 판별한다.
+ */
+export function isKakaoQuotaOrRateLimitError(err: unknown): boolean {
+  if (!err) return false;
+  if (err instanceof KakaoQuotaBlockedError) return true;
+
+  if (typeof err === "object") {
+    const obj = err as Record<string, unknown>;
+    const status = Number(obj.status ?? obj.httpStatus);
+    const code = obj.code;
+    const errorType = String(obj.errorType ?? obj.reason ?? "");
+    const rawText = [
+      errorType,
+      obj.msg,
+      obj.message,
+      obj.error,
+      obj.name,
+    ]
+      .filter((v) => v !== undefined && v !== null)
+      .map((v) => String(v))
+      .join(" ");
+
+    if (status === 429) return true;
+    if (code === -10 || code === "-10") return true;
+    if (
+      status === 400 &&
+      (code === undefined ||
+        code === null ||
+        /quota|limit|throttl|exceed|too_many/i.test(rawText))
+    ) {
+      return true;
+    }
+    if (KAKAO_QUOTA_ERROR_MSG_RE.test(rawText)) {
+      return true;
+    }
+  }
+
+  const msg = err instanceof Error ? err.message : String(err);
+  return KAKAO_QUOTA_ERROR_MSG_RE.test(msg);
+}
+
+export function createKakaoQuotaBlockedMessage(
+  quota: ClientQuotaReserveResponse,
+  fallbackMessage: string
+): string {
+  return quota.message && quota.message.trim().length > 0
+    ? quota.message
+    : fallbackMessage;
+}
+
 /**
  * 클라이언트(브라우저)에서 추가 카카오 검색 전 앱 전체 쿼터 및 IP 레이트 리밋 승인 요청
  */
