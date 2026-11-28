@@ -16,6 +16,7 @@ import {
 import type {
   RestroomLocationKind,
   RestroomLocationPrecision,
+  RestroomReferenceOrigin,
 } from "@/lib/restrooms/types";
 
 export interface MapDirectionsModalProps {
@@ -30,6 +31,7 @@ export interface MapDirectionsModalProps {
     readonly coords: LatLng;
     readonly locationKind?: RestroomLocationKind;
     readonly locationPrecision?: RestroomLocationPrecision;
+    readonly referenceOrigin?: RestroomReferenceOrigin;
   } | null;
   readonly origin?: {
     readonly name?: string;
@@ -136,9 +138,11 @@ export default function MapDirectionsModal({
             data-testid="directions-candidate-coord-notice"
             className="mb-3 rounded-lg bg-amber-50 px-3 py-2 text-[11px] leading-relaxed text-amber-900 dark:bg-amber-950/60 dark:text-amber-200"
           >
-            {target.locationPrecision === "kakao_address"
-              ? "주소 대표 지점 기반 참고 좌표이며, 실제 화장실 출입구 위치와 다를 수 있습니다."
-              : "실시간 장소·주소 기반 참고 좌표이며, 실제 화장실 출입구 위치와 다를 수 있습니다."}
+            {target.referenceOrigin === "kakao_direct"
+              ? "카카오 지도 장소 검색 기반 참고 좌표이며, 실제 공공개방·무료 이용 여부 및 출입구 위치와 다를 수 있습니다. (출처: 카카오맵)"
+              : target.locationPrecision === "kakao_address"
+                ? "주소 대표 지점 기반 참고 좌표이며, 실제 화장실 출입구 위치와 다를 수 있습니다."
+                : "실시간 장소·주소 기반 참고 좌표이며, 실제 화장실 출입구 위치와 다를 수 있습니다."}
           </p>
         ) : target.type === "public" ? (
           <p

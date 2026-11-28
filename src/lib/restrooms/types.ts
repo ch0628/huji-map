@@ -186,6 +186,13 @@ export type RestroomLocationPrecision =
   | "facility_official"
   | "kakao_place"
   | "kakao_address";
+export type RestroomReferenceOrigin = "public_candidate" | "kakao_direct";
+
+export interface KakaoPlaceReferenceMeta {
+  place_id?: string | null;
+  category_name?: string | null;
+  attribution_text: string;
+}
 
 export interface CandidateReferenceMeta {
   sido_name: string;
@@ -225,10 +232,12 @@ export interface PublicRestroomSummary {
   primary_photo_storage_path?: string | null;
   primary_photo_url?: string | null;
   distance_meters?: number;
-  /** UI 구분용: 공식 DB 핀 vs 실시간 주소 기반 참고 위치 (메모리 전용) */
+  /** UI 구분용: 공식 DB 핀 vs 실시간 참고 위치 (메모리 전용) */
   location_kind?: RestroomLocationKind;
   location_precision?: RestroomLocationPrecision;
+  reference_origin?: RestroomReferenceOrigin;
   candidate_meta?: CandidateReferenceMeta | null;
+  kakao_place_meta?: KakaoPlaceReferenceMeta | null;
 }
 
 /**

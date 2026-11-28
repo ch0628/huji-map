@@ -25,13 +25,27 @@ import {
 import {
   clearCandidateResolverSessionState,
   createCandidateResolverSessionState,
+  createDirectSearchViewportCursor,
+  DEFAULT_CANDIDATE_RESOLVER_LIMITS,
+  findMatchingDirectHitForCandidate,
   isCoordinateWithinBounds,
+  isKakaoDirectHitDuplicateOfExisting,
   isResolvedCandidateDuplicateOfOfficial,
+  resolveDirectKakaoRestroomsInBounds,
   resolveViewportCandidatesWithKakao,
   type CandidateResolverSessionState,
+  type DirectSearchViewportCursor,
+  type KakaoDirectKeywordSearchAdapter,
+  type RawKakaoPlaceHit,
   type ResolveCandidatesOptions,
   type ResolveCandidatesResult,
 } from "@/lib/maps/candidate-resolver";
+import { getKakaoMapApiKey, isKakaoSdkLoaded } from "@/lib/maps/kakao-sdk";
+import {
+  reserveKakaoQuotaFromClient,
+  type ClientQuotaReserveRequest,
+  type ClientQuotaReserveResponse,
+} from "@/lib/maps/kakao-quota";
 import MapCanvas from "./MapCanvas";
 import MapFilterBar, { RestroomFilterType } from "./MapFilterBar";
 import MapBottomSheet from "./MapBottomSheet";
@@ -77,6 +91,13 @@ export interface MapDiscoveryClientProps {
     candidates: readonly PublicRestroomCandidateSummary[],
     options: ResolveCandidatesOptions
   ) => Promise<ResolveCandidatesResult>;
+  /** 현재 영역 카카오 키워드 직접 검색 함수 주입 */
+  readonly directKakaoSearchFn?: KakaoDirectKeywordSearchAdapter;
+  /** 앱 전체 카카오 쿼터 예약/검사 함수 주입 */
+  readonly quotaReserveFn?: (
+    req: ClientQuotaReserveRequest,
+    signal?: AbortSignal
+  ) => Promise<ClientQuotaReserveResponse>;
 }
 
 type AnchorMode = "search" | "user" | "center";
@@ -168,6 +189,8 @@ export default function MapDiscoveryClient({
   restroomSearchFn = defaultRestroomSearch,
   candidateFetchFn = defaultCandidateFetch,
   candidateResolveFn = resolveViewportCandidatesWithKakao,
+  directKakaoSearchFn,
+  quotaReserveFn = reserveKakaoQuotaFromClient,
 }: MapDiscoveryClientProps) {
   const [center, setCenter] = useState<LatLng>(SUWON_DEFAULT_CENTER);
   const [zoomLevel, setZoomLevel] = useState<number>(DEFAULT_ZOOM_LEVEL);
@@ -223,7 +246,7 @@ export default function MapDiscoveryClient({
     useState<boolean>(false);
   const [candidateExhausted, setCandidateExhausted] = useState<boolean>(false);
   const [candidateLimitReason, setCandidateLimitReason] = useState<
-    "quota" | "rate_limit" | null
+    "window_limit" | "global_quota" | "rate_limit" | null
   >(null);
   const [viewportBounds, setViewportBounds] = useState<MapBounds | null>(null);
 
@@ -235,6 +258,8 @@ export default function MapDiscoveryClient({
   const initialFetchStartedRef = useRef(false);
   const startupGeoRequestIdRef = useRef(0);
   const searchTimerRef = useRef<NodeJS.Timeout | null>(null);
+  const quotaRecoveryTimerRef = useRef<NodeJS.Timeout | null>(null);
+  const mapSdkReportedRef = useRef(false);
   const currentMapCenterRef = useRef<LatLng>(SUWON_DEFAULT_CENTER);
   const latestBoundsRef = useRef<MapBounds | null>(null);
   const rawRestroomsRef = useRef<PublicRestroomSummary[]>([]);
@@ -243,9 +268,15 @@ export default function MapDiscoveryClient({
   const candidateViewportStateRef = useRef<{
     bounds: MapBounds | null;
     nextCursor: string | null;
+    candidateDbExhausted: boolean;
+    directCursor: DirectSearchViewportCursor;
+    directRawHits: RawKakaoPlaceHit[];
   }>({
     bounds: null,
     nextCursor: null,
+    candidateDbExhausted: false,
+    directCursor: createDirectSearchViewportCursor(),
+    directRawHits: [],
   });
 
   const commitCandidateRestrooms = useCallback(
@@ -428,7 +459,18 @@ export default function MapDiscoveryClient({
     [onRestroomsLoaded]
   );
 
-  // 현재 화면 영역의 미확보 후보 조회 + 카카오 실시간 참고 위치 보완 ('이 지역에서 재검색'·동일 영역 반복 검색 시 호출)
+  const scheduleLimitRecovery = useCallback((retryAfterMs: number) => {
+    if (quotaRecoveryTimerRef.current) {
+      clearTimeout(quotaRecoveryTimerRef.current);
+      quotaRecoveryTimerRef.current = null;
+    }
+    const waitMs = Math.min(Math.max(retryAfterMs || 60_000, 1000), 10 * 60_000);
+    quotaRecoveryTimerRef.current = setTimeout(() => {
+      setCandidateLimitReason((prev) => (prev === "global_quota" ? prev : null));
+    }, waitMs);
+  }, []);
+
+  // 현재 화면 영역의 카카오 직접 화장실 검색 + 미확보 후보 위치 보완 ('이 지역에서 재검색'·동일 영역 반복 검색 시 호출)
   const fetchAndResolveCandidates = useCallback(
     async (
       targetBounds: MapBounds,
@@ -464,18 +506,25 @@ export default function MapDiscoveryClient({
         setIsCandidateSearching(false);
         commitCandidateRestrooms(() => []);
         setCandidateStatusNote(
-          "지도를 더 확대하면 주소 기반 참고 화장실도 함께 조회할 수 있습니다."
+          "지도를 더 확대하면 주변 참고 화장실도 함께 조회할 수 있습니다."
         );
         return;
       }
 
       isCandidateSearchingRef.current = true;
       setIsCandidateSearching(true);
+      setCandidateLimitReason((prev) => (prev === "global_quota" ? prev : null));
 
       // 동일 영역 재검색 시 기존 유효 핀은 모두 유지하고, 영역 이동 시에만 범위 밖 핀만 정리
       if (!isSameViewport) {
         setCandidateExhausted(false);
-        candidateViewportStateRef.current = { bounds: targetBounds, nextCursor: null };
+        candidateViewportStateRef.current = {
+          bounds: targetBounds,
+          nextCursor: null,
+          candidateDbExhausted: false,
+          directCursor: createDirectSearchViewportCursor(),
+          directRawHits: [],
+        };
         commitCandidateRestrooms((prev) =>
           prev.filter((item) =>
             isCoordinateWithinBounds(item.latitude, item.longitude, targetBounds)
@@ -483,7 +532,7 @@ export default function MapDiscoveryClient({
         );
       }
 
-      setCandidateStatusNote("주소 기반 후보 화장실 위치를 확인하는 중...");
+      setCandidateStatusNote("주변 화장실 위치를 확인하는 중...");
 
       const sessionState = candidateSessionRef.current!;
       const completedSet = sessionState.completedIds ?? new Set<string>();
@@ -498,15 +547,137 @@ export default function MapDiscoveryClient({
             ? candidateViewportStateRef.current.nextCursor
             : null;
 
+      const emitIncrementalItem = (item: PublicRestroomSummary) => {
+        if (controller.signal.aborted || seq !== candidateSeqRef.current) {
+          return;
+        }
+        const activeBounds = latestBoundsRef.current ?? targetBounds;
+        if (
+          !isSameViewport &&
+          !isCoordinateWithinBounds(item.latitude, item.longitude, activeBounds)
+        ) {
+          return;
+        }
+        commitCandidateRestrooms((prev) => {
+          if (prev.some((p) => p.id === item.id)) return prev;
+          return [...prev, item];
+        });
+      };
+
+      const directCursor = candidateViewportStateRef.current.directCursor;
+      const canAttemptDirectSearch = Boolean(
+        directKakaoSearchFn || isKakaoSdkLoaded() || getKakaoMapApiKey()
+      );
+      const pendingDirectQueries = Object.values(directCursor.queries).filter(
+        (q) => q.hasMore
+      ).length;
+
       try {
-        const candidateResp = await candidateFetchFn(
-          targetBounds,
-          controller.signal,
-          {
-            cursor: cursorToSend,
-            excludeIds,
+        // 1) DB 후보 목록 조회와 직접 검색용 앱 전체 쿼터 확인을 병렬 실행 (추가 지연 최소화)
+        const candidateFetchPromise =
+          !opts?.allowCancelSameViewport &&
+          isSameViewport &&
+          candidateViewportStateRef.current.candidateDbExhausted &&
+          deferredIds.length === 0
+            ? Promise.resolve<CandidateViewportResponse>({
+              items: [],
+              regionCodes: [],
+              regionNames: [],
+              tooWide: false,
+              totalReturned: 0,
+              nextCursor: null,
+              hasMore: false,
+            })
+            : candidateFetchFn(targetBounds, controller.signal, {
+              cursor: cursorToSend,
+              excludeIds,
+            });
+
+        const directQuotaPromise =
+          canAttemptDirectSearch && pendingDirectQueries > 0
+            ? quotaReserveFn(
+              {
+                kind: "search",
+                keywordCalls: pendingDirectQueries,
+                addressCalls: 0,
+              },
+              controller.signal
+            )
+            : Promise.resolve<ClientQuotaReserveResponse>({ allowed: true });
+
+        const directQuota = await directQuotaPromise;
+        if (controller.signal.aborted || seq !== candidateSeqRef.current) {
+          return;
+        }
+
+        if (!directQuota.allowed) {
+          const retainedCount = candidateRestroomsRef.current.length;
+          const reason =
+            directQuota.reason === "quota" ? "global_quota" : "rate_limit";
+          setCandidateLimitReason(reason);
+          if (reason === "rate_limit") {
+            scheduleLimitRecovery(60_000);
           }
-        );
+          setCandidateStatusNote(
+            retainedCount > 0
+              ? `${directQuota.message ?? "요청 한도에 도달했습니다."} (참고 위치 ${retainedCount}곳 유지)`
+              : directQuota.message ??
+                  "요청 한도에 도달해 공식 DB 화장실만 표시합니다."
+          );
+          return;
+        }
+
+        // 2) 현재 지도 bounds 내 카카오 키워드 직접 검색("화장실", "공중화장실", 페이지네이션)
+        let directItemsCount = 0;
+        let directRateLimited = false;
+        let directQuotaExceeded = false;
+        let directRetryAfterMs = 0;
+        let directHasMore = false;
+
+        if (canAttemptDirectSearch && pendingDirectQueries > 0) {
+          const directRes = await resolveDirectKakaoRestroomsInBounds({
+            bounds: targetBounds,
+            officialRestrooms: rawRestroomsRef.current,
+            existingReferenceItems: candidateRestroomsRef.current,
+            sessionState,
+            directCursor,
+            directSearchFn: directKakaoSearchFn,
+            signal: controller.signal,
+            onResolvedItem: emitIncrementalItem,
+          });
+
+          if (
+            controller.signal.aborted ||
+            directRes.aborted ||
+            seq !== candidateSeqRef.current
+          ) {
+            return;
+          }
+
+          directItemsCount = directRes.items.length;
+          directRateLimited = directRes.rateLimited;
+          directQuotaExceeded = directRes.quotaExceeded;
+          directRetryAfterMs = directRes.retryAfterMs;
+          directHasMore = directRes.hasMore;
+
+          if (directRes.rawHits.length > 0) {
+            candidateViewportStateRef.current.directRawHits = [
+              ...candidateViewportStateRef.current.directRawHits,
+              ...directRes.rawHits,
+            ];
+          }
+          if (directRes.items.length > 0) {
+            commitCandidateRestrooms((prev) => {
+              const map = new Map(prev.map((p) => [p.id, p]));
+              for (const item of directRes.items) {
+                if (!map.has(item.id)) map.set(item.id, item);
+              }
+              return Array.from(map.values());
+            });
+          }
+        }
+
+        const candidateResp = await candidateFetchPromise;
         if (controller.signal.aborted || seq !== candidateSeqRef.current) {
           return;
         }
@@ -520,9 +691,25 @@ export default function MapDiscoveryClient({
         }
 
         candidateViewportStateRef.current = {
+          ...candidateViewportStateRef.current,
           bounds: targetBounds,
           nextCursor: candidateResp.nextCursor ?? null,
+          candidateDbExhausted:
+            candidateResp.hasMore === false && deferredIds.length === 0,
         };
+
+        if (directRateLimited || directQuotaExceeded) {
+          const totalNow = candidateRestroomsRef.current.length;
+          const reason = directRateLimited ? "rate_limit" : "window_limit";
+          setCandidateLimitReason(reason);
+          scheduleLimitRecovery(directRetryAfterMs);
+          setCandidateStatusNote(
+            totalNow > 0
+              ? `단시간 요청 제한으로 일부만 조회되었습니다. 잠시 후 다시 검색할 수 있습니다. (참고 위치 ${totalNow}곳 유지)`
+              : "단시간 요청이 많아 잠시 후 다시 검색할 수 있습니다. (공식 DB 화장실 표시 중)"
+          );
+          return;
+        }
 
         if (!candidateResp.items || candidateResp.items.length === 0) {
           const retained = isSameViewport
@@ -532,13 +719,67 @@ export default function MapDiscoveryClient({
                 isCoordinateWithinBounds(item.latitude, item.longitude, targetBounds)
               )
             );
-          setCandidateExhausted(true);
-          setCandidateStatusNote(
-            retained.length > 0
-              ? `현재 영역 추가 후보 탐색을 완료했습니다. (참고 위치 ${retained.length}곳 포함)`
-              : "현재 영역에서 추가로 확인할 주소 기반 후보가 없습니다."
-          );
+          if (!directHasMore) {
+            setCandidateExhausted(true);
+            setCandidateStatusNote(
+              retained.length > 0
+                ? `현재 영역 추가 화장실 탐색을 완료했습니다. (참고 위치 ${retained.length}곳 포함)`
+                : "현재 영역에서 추가로 확인할 화장실이 없습니다."
+            );
+          } else {
+            setCandidateStatusNote(
+              retained.length > 0
+                ? `공식 위치 외 참고 위치 ${retained.length}곳이 포함되었습니다.`
+                : "현재 영역에서 추가로 확인할 화장실이 없습니다."
+            );
+          }
           return;
+        }
+
+        // 3) 직접 검색으로 이미 충분히 확보된 경우 개별 후보 조회 건수를 축소하고,
+        //    직접 검색 결과와 일치하는 후보는 사전 제외하여 불필요한 API 호출 절감
+        const batchCap =
+          directItemsCount >= DEFAULT_CANDIDATE_RESOLVER_LIMITS.richDirectHitThreshold
+            ? DEFAULT_CANDIDATE_RESOLVER_LIMITS.maxCandidatesAfterRichDirect
+            : DEFAULT_CANDIDATE_RESOLVER_LIMITS.maxCandidatesPerRequest;
+
+        const directRawHits = candidateViewportStateRef.current.directRawHits;
+        const unmatchedCandidates = candidateResp.items
+          .slice(0, batchCap)
+          .filter(
+            (cand) =>
+              !sessionState.memoryCache.has(cand.id) &&
+              !findMatchingDirectHitForCandidate(cand, directRawHits)
+          );
+
+        if (unmatchedCandidates.length > 0) {
+          const candQuota = await quotaReserveFn(
+            {
+              kind: "search",
+              keywordCalls: unmatchedCandidates.length,
+              addressCalls: unmatchedCandidates.length,
+            },
+            controller.signal
+          );
+          if (controller.signal.aborted || seq !== candidateSeqRef.current) {
+            return;
+          }
+          if (!candQuota.allowed) {
+            const totalNow = candidateRestroomsRef.current.length;
+            const reason =
+              candQuota.reason === "quota" ? "global_quota" : "rate_limit";
+            setCandidateLimitReason(reason);
+            if (reason === "rate_limit") {
+              scheduleLimitRecovery(60_000);
+            }
+            setCandidateStatusNote(
+              totalNow > 0
+                ? `${candQuota.message ?? "요청 한도에 도달했습니다."} (참고 위치 ${totalNow}곳 유지)`
+                : candQuota.message ??
+                    "요청 한도에 도달해 공식 DB 화장실만 표시합니다."
+            );
+            return;
+          }
         }
 
         const resolved = await candidateResolveFn(candidateResp.items, {
@@ -546,22 +787,9 @@ export default function MapDiscoveryClient({
           officialRestrooms: rawRestroomsRef.current,
           sessionState,
           signal: controller.signal,
-          onResolvedItem: (item) => {
-            if (controller.signal.aborted || seq !== candidateSeqRef.current) {
-              return;
-            }
-            const activeBounds = latestBoundsRef.current ?? targetBounds;
-            if (
-              !isSameViewport &&
-              !isCoordinateWithinBounds(item.latitude, item.longitude, activeBounds)
-            ) {
-              return;
-            }
-            commitCandidateRestrooms((prev) => {
-              if (prev.some((p) => p.id === item.id)) return prev;
-              return [...prev, item];
-            });
-          },
+          maxCandidates: batchCap,
+          directRawHits,
+          onResolvedItem: emitIncrementalItem,
         });
 
         if (
@@ -579,6 +807,7 @@ export default function MapDiscoveryClient({
             isCoordinateWithinBounds(item.latitude, item.longitude, activeBounds)
         );
 
+        // 4) 기존 핀(직접 검색 포함)과 신규 결과 중복 제거 및 통합
         const merged = commitCandidateRestrooms((prev) => {
           const retained = isSameViewport
             ? prev
@@ -590,42 +819,48 @@ export default function MapDiscoveryClient({
             mergedMap.set(item.id, item);
           }
           for (const item of inBoundsNewItems) {
-            mergedMap.set(item.id, item);
+            if (!mergedMap.has(item.id)) {
+              mergedMap.set(item.id, item);
+            }
           }
           return Array.from(mergedMap.values());
         });
+
         const totalMergedCount = merged.length;
         const hasPendingRetries = (resolved.transientFailedIds?.length ?? 0) > 0;
         const exhaustedNow =
           candidateResp.hasMore === false &&
+          !directHasMore &&
           !hasPendingRetries &&
           !resolved.rateLimited &&
           !resolved.quotaExceeded;
 
         if (resolved.rateLimited) {
           setCandidateLimitReason("rate_limit");
+          scheduleLimitRecovery(resolved.retryAfterMs ?? 60_000);
           setCandidateStatusNote(
             totalMergedCount > 0
-              ? `요청 한도 초과로 추가 조회가 제한되었습니다. (참고 위치 ${totalMergedCount}곳 유지)`
-              : "요청 한도 초과로 실시간 추가 조회가 제한되어 공식 DB 화장실만 표시합니다."
+              ? `요청 한도 초과로 잠시 추가 조회가 제한되었습니다. (참고 위치 ${totalMergedCount}곳 유지)`
+              : "요청 한도 초과로 실시간 추가 조회가 일시 제한되어 공식 DB 화장실만 표시합니다."
           );
         } else if (resolved.quotaExceeded) {
-          setCandidateLimitReason("quota");
+          setCandidateLimitReason("window_limit");
+          scheduleLimitRecovery(resolved.retryAfterMs ?? 60_000);
           setCandidateStatusNote(
             totalMergedCount > 0
-              ? `참고 위치 ${totalMergedCount}곳 표시 중 (실시간 조회 한도 도달로 일부 제한)`
-              : "실시간 위치 조회 한도에 도달해 공식 DB 화장실만 표시합니다."
+              ? `참고 위치 ${totalMergedCount}곳 표시 중 (단시간 요청 제한 · 잠시 후 재검색 가능)`
+              : "단시간 요청이 많아 잠시 후 다시 검색할 수 있습니다."
           );
         } else if (exhaustedNow) {
           setCandidateExhausted(true);
           setCandidateStatusNote(
             totalMergedCount > 0
-              ? `현재 영역 추가 후보 탐색을 완료했습니다. (참고 위치 ${totalMergedCount}곳 포함)`
-              : "현재 영역에서 추가로 확인할 주소 기반 후보가 없습니다."
+              ? `현재 영역 추가 화장실 탐색을 완료했습니다. (참고 위치 ${totalMergedCount}곳 포함)`
+              : "현재 영역에서 추가로 확인할 화장실이 없습니다."
           );
         } else if (totalMergedCount > 0) {
           setCandidateStatusNote(
-            `공식 위치 외 주소 기반 참고 위치 ${totalMergedCount}곳이 포함되었습니다.`
+            `공식 위치 외 참고 위치 ${totalMergedCount}곳이 포함되었습니다.`
           );
         } else if (resolved.failedCount > 0) {
           setCandidateStatusNote(
@@ -651,11 +886,11 @@ export default function MapDiscoveryClient({
           );
         if (retained.length > 0) {
           setCandidateStatusNote(
-            `공식 위치 외 주소 기반 참고 위치 ${retained.length}곳이 포함되었습니다.`
+            `공식 위치 외 참고 위치 ${retained.length}곳이 포함되었습니다.`
           );
         } else {
           setCandidateStatusNote(
-            "주소 기반 참고 위치를 불러오지 못해 공식 DB 화장실만 표시합니다."
+            "참고 위치를 불러오지 못해 공식 DB 화장실만 표시합니다."
           );
         }
       } finally {
@@ -665,7 +900,14 @@ export default function MapDiscoveryClient({
         }
       }
     },
-    [candidateFetchFn, candidateResolveFn, commitCandidateRestrooms]
+    [
+      candidateFetchFn,
+      candidateResolveFn,
+      commitCandidateRestrooms,
+      directKakaoSearchFn,
+      quotaReserveFn,
+      scheduleLimitRecovery,
+    ]
   );
 
   // 프로그래밍 방식 지도 이동 (사용자 직접 이동과 구분하기 위해 기록)
@@ -818,6 +1060,9 @@ export default function MapDiscoveryClient({
       if (searchTimerRef.current) {
         clearTimeout(searchTimerRef.current);
       }
+      if (quotaRecoveryTimerRef.current) {
+        clearTimeout(quotaRecoveryTimerRef.current);
+      }
       if (sessionState) {
         clearCandidateResolverSessionState(sessionState);
       }
@@ -850,6 +1095,7 @@ export default function MapDiscoveryClient({
       isCandidateSearchingRef.current = false;
       setIsCandidateSearching(false);
       setCandidateExhausted(false);
+      setCandidateLimitReason((prev) => (prev === "global_quota" ? prev : null));
       candidateSeqRef.current += 1;
       setShowSearchHere(true);
       if (haversineMeters(vc, last.point) > MANUAL_PAN_THRESHOLD_M) {
@@ -882,6 +1128,7 @@ export default function MapDiscoveryClient({
       isCandidateSearchingRef.current = false;
       setIsCandidateSearching(false);
       setCandidateExhausted(false);
+      setCandidateLimitReason((prev) => (prev === "global_quota" ? prev : null));
       candidateSeqRef.current += 1;
       setShowSearchHere(true);
     }
@@ -1097,18 +1344,55 @@ export default function MapDiscoveryClient({
   // 기준점으로부터의 거리순 정렬 (현재 지도 영역 내 실제 표시 대상만 집계·중복 제거)
   const { filteredRestrooms, distancesById } = useMemo(() => {
     const seenCandidateHashes = new Set<string>();
+    const acceptedReferenceItems: PublicRestroomSummary[] = [];
+
     const dedupedCandidates =
       filterType === "partner"
         ? []
         : candidateRestrooms.filter((cand) => {
+          if (cand.reference_origin === "kakao_direct") {
+            const dup = isKakaoDirectHitDuplicateOfExisting(
+              {
+                id: cand.kakao_place_meta?.place_id ?? undefined,
+                name: cand.name,
+                roadAddress: cand.road_address,
+                jibunAddress: "",
+                lat: cand.latitude,
+                lng: cand.longitude,
+                categoryName: cand.kakao_place_meta?.category_name ?? undefined,
+              },
+              [...rawRestrooms, ...acceptedReferenceItems]
+            );
+            if (dup) return false;
+            acceptedReferenceItems.push(cand);
+            return true;
+          }
+
           const fHash = cand.candidate_meta?.facility_hash;
           if (fHash) {
             const dedupeKey = `${fHash}:${cand.name}`;
             if (seenCandidateHashes.has(dedupeKey)) return false;
             seenCandidateHashes.add(dedupeKey);
           }
-          if (!cand.candidate_meta) return true;
-          return !isResolvedCandidateDuplicateOfOfficial(
+          if (
+            isKakaoDirectHitDuplicateOfExisting(
+              {
+                name: cand.name,
+                roadAddress: cand.road_address,
+                jibunAddress: "",
+                lat: cand.latitude,
+                lng: cand.longitude,
+              },
+              acceptedReferenceItems
+            )
+          ) {
+            return false;
+          }
+          if (!cand.candidate_meta) {
+            acceptedReferenceItems.push(cand);
+            return true;
+          }
+          const isDupOfficial = isResolvedCandidateDuplicateOfOfficial(
             {
               id: cand.id.replace(/^candidate:/, ""),
               source_provider: cand.candidate_meta.source_provider,
@@ -1140,6 +1424,9 @@ export default function MapDiscoveryClient({
             cand.longitude,
             rawRestrooms
           );
+          if (isDupOfficial) return false;
+          acceptedReferenceItems.push(cand);
+          return true;
         });
 
     const uniqueById = new Map<string, PublicRestroomSummary>();
@@ -1255,7 +1542,9 @@ export default function MapDiscoveryClient({
         id: r.id,
         position: displayPos,
         title: isCandRef
-          ? `[참고위치] ${r.name}`
+          ? r.reference_origin === "kakao_direct"
+            ? `[카카오 참고] ${r.name}`
+            : `[참고위치] ${r.name}`
           : `[${r.type === "partner" ? "제휴" : "공공"}] ${r.name}`,
         type: isCandRef ? "candidate_reference" : r.type,
         selected: r.id === selectedRestroomId,
@@ -1538,17 +1827,28 @@ export default function MapDiscoveryClient({
               <div
                 data-testid="candidate-search-status-pill"
                 role="status"
+                aria-live="polite"
                 className="pointer-events-auto inline-flex min-h-[32px] max-w-[calc(100vw-24px)] items-center gap-1.5 rounded-full border border-amber-300 bg-amber-50/95 px-3.5 py-1 text-[11px] font-semibold text-amber-900 shadow-sm backdrop-blur-sm dark:border-amber-800 dark:bg-amber-950/90 dark:text-amber-200"
               >
-                <span className="truncate">⚠️ 요청 한도 초과로 추가 조회 제한</span>
+                <span className="truncate">⚠️ 요청 한도 초과 · 잠시 후 다시 검색 가능</span>
               </div>
-            ) : candidateLimitReason === "quota" ? (
+            ) : candidateLimitReason === "global_quota" ? (
               <div
                 data-testid="candidate-search-status-pill"
                 role="status"
+                aria-live="polite"
                 className="pointer-events-auto inline-flex min-h-[32px] max-w-[calc(100vw-24px)] items-center gap-1.5 rounded-full border border-amber-300 bg-amber-50/95 px-3.5 py-1 text-[11px] font-semibold text-amber-900 shadow-sm backdrop-blur-sm dark:border-amber-800 dark:bg-amber-950/90 dark:text-amber-200"
               >
-                <span className="truncate">ℹ️ 실시간 조회 한도(60회) 도달</span>
+                <span className="truncate">ℹ️ 무료 검색 한도 도달 · 공식 DB 화장실 표시 중</span>
+              </div>
+            ) : candidateLimitReason === "window_limit" ? (
+              <div
+                data-testid="candidate-search-status-pill"
+                role="status"
+                aria-live="polite"
+                className="pointer-events-auto inline-flex min-h-[32px] max-w-[calc(100vw-24px)] items-center gap-1.5 rounded-full border border-amber-300 bg-amber-50/95 px-3.5 py-1 text-[11px] font-semibold text-amber-900 shadow-sm backdrop-blur-sm dark:border-amber-800 dark:bg-amber-950/90 dark:text-amber-200"
+              >
+                <span className="truncate">⏱️ 단시간 요청 제한 · 잠시 후 다시 검색 가능</span>
               </div>
             ) : candidateExhausted ? (
               <div
@@ -1604,6 +1904,15 @@ export default function MapDiscoveryClient({
               at: Date.now(),
             };
             trackBasicMapOpened();
+            if (!providerFactory && !mapSdkReportedRef.current) {
+              mapSdkReportedRef.current = true;
+              void quotaReserveFn({
+                kind: "map_sdk",
+                keywordCalls: 0,
+                addressCalls: 0,
+                mapSdkCalls: 1,
+              }).catch(() => {});
+            }
             trackMapLoaded({
               zoom: zoomLevel,
               restroomCount: rawRestrooms.length,
@@ -1699,6 +2008,7 @@ export default function MapDiscoveryClient({
               },
               locationKind: directionsTarget.location_kind,
               locationPrecision: directionsTarget.location_precision,
+              referenceOrigin: directionsTarget.reference_origin,
             }
             : null
         }

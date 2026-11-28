@@ -1,0 +1,627 @@
+// @vitest-environment jsdom
+import React from "react";
+import { describe, expect, it, vi, beforeEach, afterEach } from "vitest";
+import { render, screen, fireEvent, waitFor, cleanup, act } from "@testing-library/react";
+import MapDiscoveryClient from "@/components/map/MapDiscoveryClient";
+import {
+  createCandidateResolverSessionState,
+  createDirectSearchViewportCursor,
+  isValidKakaoRestroomPlace,
+  resolveDirectKakaoRestroomsInBounds,
+  resolveViewportCandidatesWithKakao,
+  KakaoRateLimitError,
+} from "@/lib/maps/candidate-resolver";
+import { reserveKakaoApiQuota } from "@/lib/maps/kakao-quota";
+import { listViewportUnlocatedCandidates } from "@/lib/restrooms/candidate-service";
+import type { MapBounds, MapProvider, MarkerOptions } from "@/lib/maps/types";
+import type { PublicRestroomCandidateSummary, PublicRestroomSummary } from "@/lib/restrooms/types";
+
+const PANGYO_BOUNDS: MapBounds = {
+  south: 37.3868,
+  west: 127.0999,
+  north: 37.4028,
+  east: 127.1220,
+};
+
+function createMockMapProvider(bounds: MapBounds = PANGYO_BOUNDS) {
+  let currentBounds = bounds;
+  let markers: MarkerOptions[] = [];
+  const provider: MapProvider = {
+    name: "mock-kakao",
+    init: async () => {},
+    destroy: () => {},
+    getCenter: () => ({
+      lat: (currentBounds.south + currentBounds.north) / 2,
+      lng: (currentBounds.west + currentBounds.east) / 2,
+    }),
+    setCenter: () => {},
+    getZoomLevel: () => 4,
+    setZoomLevel: () => {},
+    getBounds: () => currentBounds,
+    fitBounds: (b) => {
+      currentBounds = b;
+    },
+    setMarkers: (next) => {
+      markers = [...next];
+    },
+    addMarker: () => {},
+    removeMarker: () => {},
+    clearMarkers: () => {
+      markers = [];
+    },
+    relayout: () => {},
+  };
+  return {
+    provider,
+    getMarkers: () => markers,
+    setBounds: (next: MapBounds) => {
+      currentBounds = next;
+    },
+  };
+}
+
+function makeCandidate(overrides: Partial<PublicRestroomCandidateSummary> = {}): PublicRestroomCandidateSummary {
+  return {
+    id: "cand-pangyo-1",
+    source_provider: "전국공중화장실표준데이터",
+    source_dataset_id: "15012892",
+    source_record_id: "PANGYO-1",
+    name: "판교테크노파크공원 개방화장실",
+    normalized_name: "판교테크노파크공원 개방화장실",
+    road_address: "경기도 성남시 분당구 판교역로 203",
+    jibun_address: "경기도 성남시 분당구 삼평동 669",
+    normalized_address: "경기도 성남시 분당구 판교역로 203",
+    sido_code: "41",
+    sigungu_code: "31023",
+    eupmyeondong_code: null,
+    sido_name: "경기도",
+    sigungu_name: "성남시분당구",
+    eupmyeondong_name: "삼평동",
+    facility_type: "개방화장실",
+    open_hours: "24시간",
+    closed_days: "연중무휴",
+    gender_type: "separate",
+    wheelchair_accessible: true,
+    baby_changing_available: false,
+    coordinate_status: "unlocated",
+    facility_hash: `hash_${overrides.id ?? "pangyo_1"}_1234567890`,
+    source_base_date: "2026-06-30",
+    attribution_text: "경기도 성남시",
+    ...overrides,
+  };
+}
+
+describe("TASK 5 — 카카오 직접 검색, 판교 원인 수정, 시간 기반 호출 제한 및 글로벌 쿼터 가드", () => {
+  const originalFetch = global.fetch;
+
+  beforeEach(() => {
+    global.fetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.startsWith("/api/v1/events") || url.startsWith("/api/v1/usage-counts")) {
+        return new Response(JSON.stringify({ ok: true }), { status: 200 });
+      }
+      if (url.startsWith("/api/v1/restrooms?")) {
+        return new Response(JSON.stringify({ ok: true, data: { items: [] } }), {
+          status: 200,
+        });
+      }
+      return new Response(JSON.stringify({ ok: true, data: { items: [] } }), {
+        status: 200,
+      });
+    }) as typeof fetch;
+  });
+
+  afterEach(() => {
+    cleanup();
+    global.fetch = originalFetch;
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  it("판교 뷰포트에서 숨겨진 kakao_geocode 행이 수정구 힌트를 왜곡하지 않고 분당구(31023)를 우선 포함해 후보를 조회한다", async () => {
+    const mockDb = {
+      from: (table: string) => {
+        if (table === "restrooms") {
+          const b = {
+            select: () => b,
+            eq: () => b,
+            gte: () => b,
+            lte: () => b,
+            limit: async () => ({
+              data: [
+                // 수정구 경계 부근의 차단된 kakao_geocode 행 -> 힌트에서 제외되어야 함
+                {
+                  name: "고등동 임시행",
+                  road_address: "경기도 성남시 수정구 고등동 100",
+                  latitude: 37.41,
+                  longitude: 127.105,
+                  coordinate_source: "kakao_geocode",
+                  coordinate_type: "geocoded",
+                  coordinate_verification_status: "CANDIDATE",
+                },
+              ],
+              error: null,
+            }),
+          };
+          return b;
+        }
+        const filters: Array<(r: Record<string, unknown>) => boolean> = [];
+        const rows: Array<Record<string, unknown>> = [
+          makeCandidate({ id: "bundang-1", sigungu_code: "31023", sigungu_name: "성남시분당구" }) as unknown as Record<string, unknown>,
+          makeCandidate({
+            id: "sujeong-1",
+            sigungu_code: "31021",
+            sigungu_name: "성남시수정구",
+            name: "시흥동행정복지센터",
+            road_address: "경기도 성남시 수정구 여수대로 56번길 6",
+            eupmyeondong_name: "시흥동",
+          }) as unknown as Record<string, unknown>,
+        ];
+        const b = {
+          select: () => b,
+          eq: (col: string, val: unknown) => {
+            filters.push((r) => r[col] === val);
+            return b;
+          },
+          in: (col: string, vals: unknown[]) => {
+            filters.push((r) => vals.includes(r[col]));
+            return b;
+          },
+          not: () => b,
+          or: () => b,
+          order: () => b,
+          limit: async () => ({
+            data: rows.filter((r) => filters.every((fn) => fn(r))),
+            error: null,
+          }),
+        };
+        return b;
+      },
+    } as never;
+
+    const result = await listViewportUnlocatedCandidates(mockDb, {
+      bounds: PANGYO_BOUNDS,
+      limit: 15,
+    });
+
+    expect(result.regionCodes[0]).toBe("31023");
+    expect(result.items.some((i) => i.sigungu_code === "31023")).toBe(true);
+  });
+
+  it("직접 검색에서 비화장실 POI(배관·누수·보안업체)를 제외하고, 공식 DB 중복 제거 및 다음 페이지 탐색과 후보 API 생략을 수행한다", async () => {
+    expect(
+      isValidKakaoRestroomPlace({
+        name: "하수구막힘고압세척싱크대막힘화장실누수변기 배관뚫는곳",
+        roadAddress: "",
+        jibunAddress: "경기 수원시",
+        lat: 37.26,
+        lng: 127.03,
+        categoryName: "서비스,산업 > 건설,건축 > 시공업체 > 배관,누수시공",
+      })
+    ).toBe(false);
+    expect(
+      isValidKakaoRestroomPlace({
+        name: "한국스파이존",
+        roadAddress: "",
+        jibunAddress: "서울 강남구",
+        lat: 37.49,
+        lng: 127.02,
+        categoryName: "서비스,산업 > 제조업 > 전기,전자 > 보안제품",
+      })
+    ).toBe(false);
+    expect(
+      isValidKakaoRestroomPlace({
+        name: "판교테크노파크공원 개방화장실",
+        roadAddress: "경기 성남시 분당구 판교역로 203",
+        jibunAddress: "경기 성남시 분당구 삼평동 669",
+        lat: 37.3995,
+        lng: 127.1073,
+        categoryName: "가정,생활 > 화장실",
+      })
+    ).toBe(true);
+
+    const sessionState = createCandidateResolverSessionState();
+    const directCursor = createDirectSearchViewportCursor();
+    const official: PublicRestroomSummary = {
+      id: "off-1",
+      type: "public",
+      name: "화랑공원 개방화장실",
+      road_address: "경기 성남시 분당구 삼평동 637-2",
+      address_detail: null,
+      latitude: 37.3959,
+      longitude: 127.1039,
+      access_method: "open",
+      gender_type: "separate",
+      wheelchair_accessible: true,
+      baby_changing_available: false,
+      sanitary_products_available: null,
+      last_verified_at: "2026-06-30",
+      business_id: null,
+    };
+
+    const directSearchFn = vi.fn(async (query: string, _bounds: MapBounds, page: number) => {
+      if (query === "화장실" && page === 1) {
+        return {
+          hits: [
+            {
+              id: "k-1",
+              name: "판교테크노파크공원 개방화장실",
+              roadAddress: "경기 성남시 분당구 판교역로 203",
+              jibunAddress: "경기 성남시 분당구 삼평동 669",
+              lat: 37.3995,
+              lng: 127.1073,
+              categoryName: "가정,생활 > 화장실",
+            },
+            {
+              // 공식 DB 핀과 10m 이내 중복 -> 제외되어야 함
+              id: "k-dup-official",
+              name: "화랑공원 개방화장실2",
+              roadAddress: "경기 성남시 분당구 삼평동 637-2",
+              jibunAddress: "",
+              lat: 37.39591,
+              lng: 127.10391,
+              categoryName: "가정,생활 > 화장실",
+            },
+            {
+              // 배관 업체 -> 제외되어야 함
+              id: "k-plumbing",
+              name: "화장실누수수리",
+              roadAddress: "경기 성남시 분당구 삼평동 650",
+              jibunAddress: "",
+              lat: 37.398,
+              lng: 127.11,
+              categoryName: "서비스,산업 > 건설,건축 > 시공업체",
+            },
+          ],
+          hasNextPage: true,
+          currentPage: 1,
+          totalCount: 2,
+        };
+      }
+      if (query === "화장실" && page === 2) {
+        return {
+          hits: [
+            {
+              id: "k-2",
+              name: "낙생대공원 개방화장실",
+              roadAddress: "",
+              jibunAddress: "경기 성남시 분당구 백현동 523",
+              lat: 37.3875,
+              lng: 127.1076,
+              categoryName: "가정,생활 > 화장실",
+            },
+          ],
+          hasNextPage: false,
+          currentPage: 2,
+          totalCount: 2,
+        };
+      }
+      return { hits: [], hasNextPage: false, currentPage: page, totalCount: 0 };
+    });
+
+    // 1차 직접 검색 -> '화장실' 1p + '공중화장실' 1p (2회 호출)
+    const pass1 = await resolveDirectKakaoRestroomsInBounds({
+      bounds: PANGYO_BOUNDS,
+      officialRestrooms: [official],
+      sessionState,
+      directCursor,
+      directSearchFn,
+    });
+    expect(pass1.callsIssued).toBe(2);
+    expect(pass1.items).toHaveLength(1);
+    expect(pass1.items[0].id).toBe("kakao:k-1");
+    expect(pass1.items[0].reference_origin).toBe("kakao_direct");
+    expect(pass1.hasMore).toBe(true);
+
+    // 직접 검색으로 이미 찾은 후보는 Stage 3 후보 해결 시 카카오 API를 0회 호출하고 스킵
+    const candKeywordSpy = vi.fn();
+    const candAddrSpy = vi.fn();
+    const candRes = await resolveViewportCandidatesWithKakao([makeCandidate()], {
+      bounds: PANGYO_BOUNDS,
+      officialRestrooms: [official],
+      sessionState,
+      directRawHits: pass1.rawHits,
+      keywordSearchFn: candKeywordSpy,
+      addressSearchFn: candAddrSpy,
+    });
+    expect(candKeywordSpy).not.toHaveBeenCalled();
+    expect(candAddrSpy).not.toHaveBeenCalled();
+    expect(candRes.callsIssued).toBe(0);
+    expect(candRes.completedIds).toContain("cand-pangyo-1");
+
+    // 2차 반복 검색 -> 이미 끝난 '공중화장실'은 건너뛰고 '화장실' 2페이지만 1회 호출
+    const pass2 = await resolveDirectKakaoRestroomsInBounds({
+      bounds: PANGYO_BOUNDS,
+      officialRestrooms: [official],
+      existingReferenceItems: pass1.items,
+      sessionState,
+      directCursor,
+      directSearchFn,
+    });
+    expect(pass2.callsIssued).toBe(1);
+    expect(pass2.items.map((i) => i.id)).toEqual(["kakao:k-2"]);
+    expect(pass2.hasMore).toBe(false);
+
+    // 3차 반복 검색 -> 모든 페이지 종료 후 0회 호출
+    const pass3 = await resolveDirectKakaoRestroomsInBounds({
+      bounds: PANGYO_BOUNDS,
+      officialRestrooms: [official],
+      existingReferenceItems: [...pass1.items, ...pass2.items],
+      sessionState,
+      directCursor,
+      directSearchFn,
+    });
+    expect(pass3.callsIssued).toBe(0);
+  });
+
+  it("시간 기반 슬라이딩 윈도우 호출 제한 및 429 쿨다운은 시간 경과 후 자동 복구되어 타 지역 이동 시 재검색 가능하다", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-11-28T10:00:00Z"));
+
+    const sessionState = createCandidateResolverSessionState({
+      shortWindowMs: 60_000,
+      maxCallsPerShortWindow: 2,
+      longWindowMs: 600_000,
+      maxCallsPerLongWindow: 10,
+      rateLimitCooldownMs: 30_000,
+    });
+
+    const directSearchFn = vi.fn(async (q: string, _b: MapBounds, page: number) => ({
+      hits:
+        q === "화장실"
+          ? [
+              {
+                id: `k-${Date.now()}-${page}`,
+                name: "개방화장실",
+                roadAddress: "경기 성남시 분당구 삼평동 657",
+                jibunAddress: "",
+                lat: 37.3976,
+                lng: 127.1125,
+                categoryName: "가정,생활 > 화장실",
+              },
+            ]
+          : [],
+      hasNextPage: false,
+      currentPage: page,
+    }));
+
+    // 첫 번째 지역 검색: 2회 호출 (1분 2회 한도 소진)
+    const r1 = await resolveDirectKakaoRestroomsInBounds({
+      bounds: PANGYO_BOUNDS,
+      officialRestrooms: [],
+      sessionState,
+      directCursor: createDirectSearchViewportCursor(),
+      directSearchFn,
+    });
+    expect(r1.callsIssued).toBe(2);
+    expect(r1.quotaExceeded).toBe(false);
+
+    // 즉시 두 번째 지역 이동 검색: 단시간 한도 초과로 차단됨
+    const r2 = await resolveDirectKakaoRestroomsInBounds({
+      bounds: PANGYO_BOUNDS,
+      officialRestrooms: [],
+      sessionState,
+      directCursor: createDirectSearchViewportCursor(),
+      directSearchFn,
+    });
+    expect(r2.quotaExceeded).toBe(true);
+    expect(r2.callsIssued).toBe(0);
+
+    // 61초 경과 후: 자동 복구되어 다시 정상 검색 가능
+    vi.advanceTimersByTime(61_000);
+    const r3 = await resolveDirectKakaoRestroomsInBounds({
+      bounds: PANGYO_BOUNDS,
+      officialRestrooms: [],
+      sessionState,
+      directCursor: createDirectSearchViewportCursor(),
+      directSearchFn,
+    });
+    expect(r3.quotaExceeded).toBe(false);
+    expect(r3.callsIssued).toBe(2);
+
+    // 61초 경과 후 429 발생 -> 30초 쿨다운 동안 차단 후 경과 시 자동 복구
+    vi.advanceTimersByTime(61_000);
+    const r4 = await resolveDirectKakaoRestroomsInBounds({
+      bounds: PANGYO_BOUNDS,
+      officialRestrooms: [],
+      sessionState,
+      directCursor: createDirectSearchViewportCursor(),
+      directSearchFn: async () => {
+        throw new KakaoRateLimitError();
+      },
+    });
+    expect(r4.rateLimited).toBe(true);
+
+    // 61초 경과 시 429 쿨다운 및 1분 슬라이딩 윈도우 모두 복구되어 2회 정상 호출
+    vi.advanceTimersByTime(61_000);
+    const r5 = await resolveDirectKakaoRestroomsInBounds({
+      bounds: PANGYO_BOUNDS,
+      officialRestrooms: [],
+      sessionState,
+      directCursor: createDirectSearchViewportCursor(),
+      directSearchFn,
+    });
+    expect(r5.rateLimited).toBe(false);
+    expect(r5.callsIssued).toBe(2);
+  });
+
+  it("앱 전체 쿼터 가드(reserveKakaoApiQuota)는 무료 한도 초과 시 allowed=false를 반환한다", async () => {
+    const mockAdmin = {
+      rpc: vi.fn(async (_fn: string, args: Record<string, unknown>) => {
+        if (args.p_keyword_count === 2) {
+          return {
+            data: {
+              allowed: true,
+              reason: null,
+              statDate: "2026-11-28",
+              dailyKeywordUsed: 2,
+              dailyKeywordCap: 40000,
+              dailyAddressUsed: 0,
+              dailyAddressCap: 40000,
+              dailyLocalCombinedUsed: 2,
+              dailyLocalCombinedCap: 65000,
+              dailyMapSdkUsed: 0,
+              dailyMapSdkCap: 200000,
+              monthlyTotalUsed: 2,
+              monthlyTotalCap: 2400000,
+            },
+            error: null,
+          };
+        }
+        return {
+          data: {
+            allowed: false,
+            reason: "DAILY_KEYWORD_QUOTA_EXCEEDED",
+            statDate: "2026-11-28",
+            dailyKeywordUsed: 40000,
+            dailyKeywordCap: 40000,
+            dailyAddressUsed: 0,
+            dailyAddressCap: 40000,
+            dailyLocalCombinedUsed: 40000,
+            dailyLocalCombinedCap: 65000,
+            dailyMapSdkUsed: 0,
+            dailyMapSdkCap: 200000,
+            monthlyTotalUsed: 40000,
+            monthlyTotalCap: 2400000,
+          },
+          error: null,
+        };
+      }),
+    };
+
+    const ok = await reserveKakaoApiQuota(mockAdmin as never, {
+      kind: "search",
+      keywordCalls: 2,
+      addressCalls: 0,
+    });
+    expect(ok.allowed).toBe(true);
+
+    const blocked = await reserveKakaoApiQuota(mockAdmin as never, {
+      kind: "search",
+      keywordCalls: 1,
+      addressCalls: 0,
+    });
+    expect(blocked.allowed).toBe(false);
+    expect(blocked.reason).toBe("DAILY_KEYWORD_QUOTA_EXCEEDED");
+  });
+
+  it("MapDiscoveryClient: 판교(공식 DB 0건)에서 직접 검색 + 반복 페이지 탐색 + 카카오 참고 위치/출처 표시 + 글로벌 쿼터 보호를 통합 수행한다", async () => {
+    const harness = createMockMapProvider(PANGYO_BOUNDS);
+    const directKakaoSearchFn = vi.fn(async (query: string, _bounds: MapBounds, page: number) => {
+      if (query === "화장실" && page === 1) {
+        return {
+          hits: [
+            {
+              id: "pangyo-kakao-1",
+              name: "판교테크노파크공원 개방화장실",
+              roadAddress: "경기 성남시 분당구 판교역로 203",
+              jibunAddress: "경기 성남시 분당구 삼평동 669",
+              lat: 37.3995,
+              lng: 127.1073,
+              categoryName: "가정,생활 > 화장실",
+            },
+          ],
+          hasNextPage: true,
+          currentPage: 1,
+        };
+      }
+      if (query === "화장실" && page === 2) {
+        return {
+          hits: [
+            {
+              id: "pangyo-kakao-2",
+              name: "낙생대공원 개방화장실",
+              roadAddress: "",
+              jibunAddress: "경기 성남시 분당구 백현동 523",
+              lat: 37.3875,
+              lng: 127.1076,
+              categoryName: "가정,생활 > 화장실",
+            },
+          ],
+          hasNextPage: false,
+          currentPage: 2,
+        };
+      }
+      return { hits: [], hasNextPage: false, currentPage: page };
+    });
+
+    const candidateFetchFn = vi.fn(async () => ({
+      items: [],
+      regionCodes: ["31023"],
+      regionNames: ["경기도 성남시분당구"],
+      tooWide: false,
+      totalReturned: 0,
+      nextCursor: null,
+      hasMore: false,
+    }));
+
+    let allowQuota = true;
+    const quotaReserveFn = vi.fn(async () =>
+      allowQuota
+        ? { allowed: true }
+        : {
+            allowed: false,
+            reason: "quota" as const,
+            message: "서비스 무료 검색 한도에 도달해 공식 DB 화장실만 표시합니다.",
+          }
+    );
+
+    render(
+      <MapDiscoveryClient
+        providerFactory={() => harness.provider}
+        candidateFetchFn={candidateFetchFn}
+        directKakaoSearchFn={directKakaoSearchFn}
+        quotaReserveFn={quotaReserveFn}
+      />
+    );
+
+    // 초기 진입 시 공식 DB 0곳, 카카오 자동 호출 0회
+    await waitFor(() => {
+      expect(screen.getByText("이 지역에 등록된 화장실 없음")).toBeTruthy();
+    });
+    expect(directKakaoSearchFn).not.toHaveBeenCalled();
+
+    // 1차 사용자 추가 검색 ('같은 지역 더 찾아보기') -> 1페이지 확보 (1곳)
+    fireEvent.click(screen.getByTestId("search-more-candidates-btn"));
+    await waitFor(() => {
+      expect(screen.getByText("이 지역 화장실 1곳")).toBeTruthy();
+    });
+
+    // 바텀시트에서 카카오 참고 위치 뱃지 및 출처 표시 확인
+    fireEvent.click(screen.getByTestId("bottom-sheet-toggle-btn"));
+    expect(screen.getByTestId("restroom-type-candidate-badge").textContent).toContain(
+      "카카오 검색 참고 위치"
+    );
+    expect(screen.getByTestId("candidate-reference-guidance-note").textContent).toContain(
+      "카카오맵"
+    );
+
+    // 2차 반복 검색 -> 2페이지 확보 (총 2곳) 및 탐색 완료 배지
+    fireEvent.click(screen.getByTestId("search-more-candidates-btn"));
+    await waitFor(() => {
+      expect(screen.getByText("이 지역 화장실 2곳")).toBeTruthy();
+      expect(screen.getByTestId("candidate-search-status-pill").textContent).toContain(
+        "탐색 완료"
+      );
+    });
+
+    // 다른 지역 이동 후 글로벌 무료 한도 초과 응답 시 -> 안전 차단 배지 표시 및 기존 기능 유지
+    allowQuota = false;
+    act(() => {
+      harness.setBounds({
+        south: 37.49,
+        west: 127.02,
+        north: 37.506,
+        east: 127.042,
+      });
+    });
+    fireEvent.click(screen.getByTestId("map-zoom-out-btn"));
+    fireEvent.click(screen.getByTestId("search-this-area-btn"));
+
+    await waitFor(() => {
+      expect(screen.getByTestId("candidate-search-status-pill").textContent).toContain(
+        "무료 검색 한도 도달"
+      );
+    });
+  });
+});

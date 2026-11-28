@@ -92,6 +92,14 @@ async function run() {
       });
     });
 
+    await page.route("**/api/v1/maps/kakao-quota", async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({ ok: true, data: { allowed: true } }),
+      });
+    });
+
     // Kakao SDK를 결정적 테스트용 Mock으로 주입해 360px 모바일 환경에서 실시간 장소/주소 보완 및 재검색 동작 검증
     await page.addInitScript(() => {
       class MockLatLng {

@@ -9,4 +9,5 @@ export * from "./directions";
 export * from "./location";
 export * from "./address-search";
 export * from "./candidate-resolver";
+export * from "./kakao-quota";
 

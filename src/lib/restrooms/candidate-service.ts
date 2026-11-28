@@ -1,6 +1,7 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import type { MapBounds } from "@/lib/maps/types";
 import type { Database } from "@/lib/db/types";
+import { isRestroomCoordinatePubliclyAllowed } from "./service";
 import {
   extractEupMyeonDongName,
   findIntersectingAdminRegions,
@@ -198,6 +199,9 @@ interface OfficialRowHint {
   road_address: string | null;
   latitude?: number | null;
   longitude?: number | null;
+  coordinate_source?: string | null;
+  coordinate_type?: string | null;
+  coordinate_verification_status?: string | null;
 }
 
 interface ViewportOfficialHints {
@@ -314,7 +318,7 @@ function rankRegionsForViewport(
       officialBoost * 35 +
       overlap * 50 +
       (containsCenter ? 15 : 0) -
-      Math.min(centerDistSq * 250, 20);
+      Math.min(centerDistSq * 600, 20);
     scores.set(r.sigunguCode, score);
   }
 
@@ -423,9 +427,12 @@ export async function listViewportUnlocatedCandidates(
   const normQ = sanitizePostgrestToken(normalizeCandidateSearchText(params.q));
 
   // 1) 화면 내/인접 공식 DB 화장실을 먼저 조회해 현재 뷰포트의 실제 시군구·읍면동·도로명 힌트를 추출
+  //    (비공개/차단된 coordinate_source 행은 힌트에서 제외해 판교 등 미매칭 지역 오탐 방지)
   const officialQuery = client
     .from("restrooms")
-    .select("name, road_address, latitude, longitude")
+    .select(
+      "name, road_address, latitude, longitude, coordinate_source, coordinate_type, coordinate_verification_status"
+    )
     .eq("publication_status", "published")
     .gte("latitude", params.bounds.south - 0.01)
     .lte("latitude", params.bounds.north + 0.01)
@@ -435,7 +442,12 @@ export async function listViewportUnlocatedCandidates(
 
   const offRes = await officialQuery;
   const officials = ((offRes.data || []) as OfficialRowHint[]).filter(
-    (o) => typeof o.name === "string"
+    (o) =>
+      typeof o.name === "string" &&
+      isRestroomCoordinatePubliclyAllowed({
+        ...o,
+        type: "public",
+      })
   );
   const hints = buildViewportOfficialHints(officials, params.bounds);
   const { ranked: regions, scores: regionScores } = rankRegionsForViewport(
@@ -456,7 +468,7 @@ export async function listViewportUnlocatedCandidates(
       const sc = regionScores.get(r.sigunguCode) ?? 0;
       const officialHit = hints.sigunguCounts.get(compactRegionToken(r.sigunguName)) ?? 0;
       const overlap = computeRegionOverlapRatio(r, params.bounds);
-      if (hints.sigunguCounts.size > 0 && officialHit === 0) {
+      if (hints.sigunguCounts.size > 0 && officialHit === 0 && overlap < 0.35) {
         return false;
       }
       return officialHit > 0 || overlap >= 0.35 || (topRegionScore > 0 && sc >= topRegionScore * 0.55);

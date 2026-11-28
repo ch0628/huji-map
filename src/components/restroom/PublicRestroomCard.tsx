@@ -52,6 +52,8 @@ export default function PublicRestroomCard({
 }: PublicRestroomCardProps) {
   const isPartner = restroom.type === "partner";
   const isCandidateReference = restroom.location_kind === "candidate_reference";
+  const isKakaoDirectReference =
+    isCandidateReference && restroom.reference_origin === "kakao_direct";
   const wheelchairDisplay = resolveAmenityDisplay(restroom.wheelchair_accessible, {
     available: "휠체어 이용 가능",
     unavailable: "휠체어 진입 어려움",
@@ -72,11 +74,10 @@ export default function PublicRestroomCard({
       data-testid={`public-restroom-card-${restroom.id}`}
       data-restroom-type={restroom.type}
       onClick={handleCardClick}
-      className={`rounded-2xl border transition-all ${
-        isSelected
-          ? "border-blue-500 bg-blue-50 dark:border-blue-400 dark:bg-slate-900"
-          : "border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900 shadow-sm hover:border-slate-300 dark:hover:border-slate-700"
-      } ${compact ? "p-3.5" : "p-4"}`}
+      className={`rounded-2xl border transition-all ${isSelected
+        ? "border-blue-500 bg-blue-50 dark:border-blue-400 dark:bg-slate-900"
+        : "border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900 shadow-sm hover:border-slate-300 dark:hover:border-slate-700"
+        } ${compact ? "p-3.5" : "p-4"}`}
     >
       {/* 상단: 구분 뱃지 및 이름 (+ 승인된 대표 사진 썸네일) */}
       <div className={`flex items-start justify-between gap-2.5 ${reserveTopRightClose ? "pr-9" : ""}`}>
@@ -95,7 +96,7 @@ export default function PublicRestroomCard({
                 data-testid="restroom-type-candidate-badge"
                 className="inline-flex shrink-0 whitespace-nowrap items-center rounded-md bg-amber-100 px-2 py-0.5 text-xs font-bold text-amber-900 dark:bg-amber-950/80 dark:text-amber-200"
               >
-                📌 주소 기반 참고 위치
+                {isKakaoDirectReference ? "📌 카카오 검색 참고 위치" : "📌 주소 기반 참고 위치"}
               </span>
             ) : (
               <span
@@ -158,7 +159,7 @@ export default function PublicRestroomCard({
                     className="text-purple-700 dark:text-purple-400"
                   >
                     {typeof restroom.deposit_amount_krw === "number" &&
-                    restroom.deposit_amount_krw > 0
+                      restroom.deposit_amount_krw > 0
                       ? `${restroom.deposit_amount_krw.toLocaleString()}원`
                       : "금액 확인 필요"}
                   </span>
@@ -200,6 +201,23 @@ export default function PublicRestroomCard({
               </p>
             </div>
           )
+        ) : isKakaoDirectReference ? (
+          <div className="flex flex-col gap-0.5">
+            <div className="flex items-center justify-between gap-2 font-medium">
+              <span className="text-amber-800 dark:text-amber-300">
+                📌 카카오 장소 참고 위치 · 개방 여부 현장 확인
+              </span>
+              <span className="shrink-0 font-bold text-amber-900 dark:text-amber-200">
+                참고
+              </span>
+            </div>
+            <p
+              data-testid="candidate-reference-guidance-note"
+              className="text-[11px] leading-relaxed text-amber-900/90 dark:text-amber-200/90"
+            >
+              카카오 지도 장소 검색 참고 위치이며 실제 공공개방·무료 이용 여부 및 출입구 위치는 현장과 다를 수 있습니다. · 출처: {restroom.kakao_place_meta?.attribution_text || "카카오맵"}
+            </p>
+          </div>
         ) : isCandidateReference ? (
           <div className="flex flex-col gap-0.5">
             <div className="flex items-center justify-between font-medium">
@@ -309,11 +327,10 @@ export default function PublicRestroomCard({
               onDetailClick?.(restroom);
             }}
             data-testid={`detail-link-${restroom.id}`}
-            className={`flex min-h-[44px] flex-1 basis-[130px] items-center justify-center whitespace-nowrap rounded-xl px-3 py-2 text-xs font-semibold transition ${
-              isPartner && restroom.access_mode === "test_deposit"
-                ? "bg-purple-600 text-white shadow-sm hover:bg-purple-700"
-                : "border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-750"
-            }`}
+            className={`flex min-h-[44px] flex-1 basis-[130px] items-center justify-center whitespace-nowrap rounded-xl px-3 py-2 text-xs font-semibold transition ${isPartner && restroom.access_mode === "test_deposit"
+              ? "bg-purple-600 text-white shadow-sm hover:bg-purple-700"
+              : "border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-750"
+              }`}
           >
             {isPartner && restroom.access_mode === "test_deposit"
               ? "보증금 결제 · 상세 →"

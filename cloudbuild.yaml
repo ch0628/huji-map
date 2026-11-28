@@ -103,6 +103,7 @@ steps:
 
         DEPLOY_ARGS=(
           run deploy "${_SERVICE_NAME}"
+          "--project=${PROJECT_ID}"
           "--image=${_REGION}-docker.pkg.dev/${PROJECT_ID}/${_AR_REPOSITORY}/${_SERVICE_NAME}:${COMMIT_SHA}"
           "--region=${_REGION}"
           "--platform=managed"
