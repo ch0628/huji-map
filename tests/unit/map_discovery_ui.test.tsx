@@ -280,7 +280,7 @@ describe("TASK 16: Map Discovery UI - Cards, Filters, BottomSheet, Directions & 
       expect(onFilterTypeChange).toHaveBeenCalledWith("partner");
     });
 
-    it("검색창이 라이트·다크 모드 및 자동 다크 모드에서도 유효한 배경/글자/커서/placeholder 클래스를 유지한다", () => {
+    it("검색창 및 전역 라이트 모드 고정 설정이 시스템 다크 모드에서도 라이트 가독성과 보호 규칙을 유지한다", () => {
       render(
         <MapFilterBar
           searchKeyword=""
@@ -300,11 +300,6 @@ describe("TASK 16: Map Discovery UI - Cards, Filters, BottomSheet, Directions & 
       expect(className).toContain("text-slate-900");
       expect(className).toContain("caret-slate-900");
       expect(className).toContain("placeholder:text-slate-500");
-      expect(className).toContain("dark:bg-slate-800");
-      expect(className).toContain("dark:focus:bg-slate-900");
-      expect(className).toContain("dark:text-white");
-      expect(className).toContain("dark:caret-white");
-      expect(className).toContain("dark:placeholder:text-slate-400");
       expect(className).not.toContain("slate-850");
       expect(className).not.toContain("slate-750");
 
@@ -315,7 +310,9 @@ describe("TASK 16: Map Discovery UI - Cards, Filters, BottomSheet, Directions & 
         path.resolve(process.cwd(), "src/app/globals.css"),
         "utf8"
       );
-      expect(globalsCss).toContain("color-scheme: light dark");
+      expect(globalsCss).toContain("@custom-variant dark");
+      expect(globalsCss).toContain("color-scheme: only light");
+      expect(globalsCss).not.toContain("prefers-color-scheme: dark");
       expect(globalsCss).toContain(".hm-search-input");
       expect(globalsCss).toContain("-webkit-text-fill-color: currentColor");
       expect(globalsCss).toContain(".hm-search-input::placeholder");
@@ -325,7 +322,8 @@ describe("TASK 16: Map Discovery UI - Cards, Filters, BottomSheet, Directions & 
         path.resolve(process.cwd(), "src/app/layout.tsx"),
         "utf8"
       );
-      expect(layoutTsx).toContain('colorScheme: "light dark"');
+      expect(layoutTsx).toContain('colorScheme: "only light"');
+      expect(layoutTsx).not.toContain("dark:bg-slate-950");
     });
   });
 

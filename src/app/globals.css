@@ -1,60 +1,19 @@
 @import "tailwindcss";
+@custom-variant dark (&:where(.hm-dark-disabled, .hm-dark-disabled *));
 
 :root {
   --background: #f8fafc;
   --foreground: #0f172a;
-  --hm-search-bg-light: #f8fafc;
-  --hm-search-bg-dark: #1e293b;
-  --hm-search-bg-focus-light: #ffffff;
-  --hm-search-bg-focus-dark: #0f172a;
-  --hm-search-text-light: #0f172a;
-  --hm-search-text-dark: #ffffff;
-  --hm-search-placeholder-light: #64748b;
-  --hm-search-placeholder-dark: #94a3b8;
-  --hm-search-caret-light: #0f172a;
-  --hm-search-caret-dark: #ffffff;
+  --hm-search-bg: #f8fafc;
+  --hm-search-bg-focus: #ffffff;
+  --hm-search-text: #0f172a;
+  --hm-search-placeholder: #64748b;
+  --hm-search-caret: #0f172a;
 
-  --hm-search-bg: var(--hm-search-bg-light);
-  --hm-search-bg-focus: var(--hm-search-bg-focus-light);
-  --hm-search-text: var(--hm-search-text-light);
-  --hm-search-placeholder: var(--hm-search-placeholder-light);
-  --hm-search-caret: var(--hm-search-caret-light);
-
-  color-scheme: light dark;
-}
-
-@media (prefers-color-scheme: dark) {
-  :root {
-    --background: #0f172a;
-    --foreground: #f8fafc;
-    --hm-search-bg: var(--hm-search-bg-dark);
-    --hm-search-bg-focus: var(--hm-search-bg-focus-dark);
-    --hm-search-text: var(--hm-search-text-dark);
-    --hm-search-placeholder: var(--hm-search-placeholder-dark);
-    --hm-search-caret: var(--hm-search-caret-dark);
-  }
-}
-
-@supports (color: light-dark(white, black)) {
-  :root {
-    --hm-search-bg: light-dark(var(--hm-search-bg-light), var(--hm-search-bg-dark));
-    --hm-search-bg-focus: light-dark(
-      var(--hm-search-bg-focus-light),
-      var(--hm-search-bg-focus-dark)
-    );
-    --hm-search-text: light-dark(
-      var(--hm-search-text-light),
-      var(--hm-search-text-dark)
-    );
-    --hm-search-placeholder: light-dark(
-      var(--hm-search-placeholder-light),
-      var(--hm-search-placeholder-dark)
-    );
-    --hm-search-caret: light-dark(
-      var(--hm-search-caret-light),
-      var(--hm-search-caret-dark)
-    );
-  }
+  color-scheme: light;
+  color-scheme: only light;
+  background-color: var(--background);
+  color: var(--foreground);
 }
 
 body {
