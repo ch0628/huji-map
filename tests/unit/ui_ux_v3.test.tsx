@@ -37,7 +37,10 @@ vi.mock("@/lib/events/hooks", () => ({
 import MapBottomSheet from "@/components/map/MapBottomSheet";
 import BusinessForm from "@/components/business/BusinessForm";
 import RestroomPinManager from "@/components/restroom/RestroomPinManager";
+import RestroomPolicyManager from "@/components/restroom/RestroomPolicyManager";
+import RestroomForm from "@/components/restroom/RestroomForm";
 import RestroomReviewSubmit from "@/components/restroom/RestroomReviewSubmit";
+import AdminBusinessesClient from "@/app/admin/businesses/AdminBusinessesClient";
 import RestroomDetailClient from "@/app/(public)/restrooms/[id]/RestroomDetailClient";
 import DepositPaymentModal from "@/components/payment/DepositPaymentModal";
 import ReceiptListClient from "@/components/receipt/ReceiptListClient";
@@ -112,8 +115,13 @@ describe("UI/UX Phase 3 Fixes (FIX-01 ~ FIX-07)", () => {
     const focusSpy = vi.spyOn(nameInput, "focus");
     fireEvent.submit(screen.getByTestId("business-form"));
 
-    expect(screen.getByText("가게 이름을 입력해 주세요.")).toBeDefined();
-    expect(screen.getByText("업종을 선택하거나 직접 입력해 주세요.")).toBeDefined();
+    expect(screen.getAllByText("반드시 채워야 하는 값입니다.").length).toBeGreaterThanOrEqual(2);
+    expect(document.getElementById("biz-name-error")?.textContent).toBe(
+      "반드시 채워야 하는 값입니다."
+    );
+    expect(document.getElementById("biz-category-error")?.textContent).toBe(
+      "반드시 채워야 하는 값입니다."
+    );
     expect(nameInput.getAttribute("aria-invalid")).toBe("true");
     expect(categoryInput.getAttribute("aria-invalid")).toBe("true");
     expect(focusSpy).toHaveBeenCalled();
@@ -213,7 +221,7 @@ describe("UI/UX Phase 3 Fixes (FIX-01 ~ FIX-07)", () => {
     // Submit empty PIN form -> red border + exact message
     fireEvent.click(screen.getByTestId("pin-submit-button"));
     expect(screen.getByTestId("pin-manager-error").textContent).toContain(
-      "도어락 비밀번호를 입력해 주세요."
+      "반드시 채워야 하는 값입니다."
     );
     expect(screen.getByTestId("pin-input").getAttribute("aria-invalid")).toBe("true");
 
@@ -498,5 +506,302 @@ describe("UI/UX Phase 3 Fixes (FIX-01 ~ FIX-07)", () => {
     // Typing valid reason clears error
     fireEvent.change(reasonTextarea, { target: { value: "영수증 확인 완료" } });
     expect(reasonTextarea.getAttribute("aria-invalid")).toBe("false");
+  });
+
+  it("OPTION-A-UI: BusinessForm allows draft save without BRN, enforces BRN on review submit in edit mode, and clears errors on valid input", async () => {
+    const fetchMock = vi.spyOn(globalThis, "fetch").mockResolvedValue({
+      ok: true,
+      json: async () => ({
+        ok: true,
+        business: {
+          id: "biz-draft-1",
+          name: "테스트 카페",
+          category: "카페",
+          description: null,
+          road_address: "경기도 수원시 팔달구 매산로 1",
+          jibun_address: null,
+          address_detail: null,
+          latitude: 37.2661,
+          longitude: 127.0011,
+          phone: null,
+          website_url: null,
+          registration_status: "pending",
+          rejection_reason: null,
+          approved_by: null,
+          approved_at: null,
+          created_by: "u-1",
+          created_at: "2026-12-06T00:00:00Z",
+          updated_at: "2026-12-06T00:00:00Z",
+        },
+      }),
+    } as Response);
+
+    const addressSearchFn = vi.fn().mockResolvedValue([
+      {
+        id: "a1",
+        roadAddress: "경기도 수원시 팔달구 매산로 1",
+        jibunAddress: "경기도 수원시 팔달구 매산로1가 18",
+        displayAddress: "경기도 수원시 팔달구 매산로 1",
+        buildingName: null,
+        lat: 37.2661,
+        lng: 127.0011,
+        source: "road" as const,
+      },
+    ]);
+
+    const { rerender } = render(
+      <BusinessForm mode="create" addressSearchFn={addressSearchFn} />
+    );
+
+    // Optional fields must NOT have red asterisk; required fields must have '*'
+    const phoneLabel = screen.getByText(/가게 연락처/);
+    expect(phoneLabel.textContent).not.toContain("*");
+    const websiteLabel = screen.getByText(/웹사이트 \/ SNS URL/);
+    expect(websiteLabel.textContent).not.toContain("*");
+    const regLabel = screen.getByLabelText(/사업자등록번호/);
+    expect(regLabel).toBeDefined();
+
+    // Draft create without registration_number succeeds when core fields are valid
+    fireEvent.change(screen.getByLabelText(/상호명/), {
+      target: { value: "DEMO 테스트 카페" },
+    });
+    fireEvent.change(screen.getByTestId("address-search-input"), {
+      target: { value: "매산로 1" },
+    });
+    fireEvent.click(screen.getByTestId("address-search-button"));
+    fireEvent.click(await screen.findByTestId("address-search-result-0"));
+    fireEvent.submit(screen.getByTestId("business-form"));
+
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+    const draftBody = JSON.parse(fetchMock.mock.calls[0][1]?.body as string);
+    expect(draftBody.registration_number).toBeNull();
+
+    // Edit mode on draft without stored registration number:
+    // Submit for review WITHOUT BRN -> shows "반드시 채워야 하는 값입니다." and blocks submit
+    vi.spyOn(window, "confirm").mockReturnValue(true);
+    rerender(
+      <BusinessForm
+        key="edit-no-brn"
+        mode="edit"
+        initialData={{
+          id: "biz-draft-1",
+          name: "DEMO 테스트 카페",
+          category: "카페",
+          description: null,
+          road_address: "경기도 수원시 팔달구 매산로 1",
+          jibun_address: null,
+          address_detail: null,
+          latitude: 37.2661,
+          longitude: 127.0011,
+          phone: null,
+          website_url: null,
+          registration_status: "draft",
+          rejection_reason: null,
+          approved_by: null,
+          approved_at: null,
+          created_by: "u-1",
+          created_at: "2026-12-06T00:00:00Z",
+          updated_at: "2026-12-06T00:00:00Z",
+          has_registration_number: false,
+        }}
+      />
+    );
+
+    const regInput = document.getElementById("biz-reg-number") as HTMLInputElement;
+    const regFocusSpy = vi.spyOn(regInput, "focus");
+    fireEvent.click(screen.getByTestId("business-submit-review-button"));
+
+    expect(document.getElementById("biz-reg-error")?.textContent).toBe(
+      "반드시 채워야 하는 값입니다."
+    );
+    expect(regInput.getAttribute("aria-invalid")).toBe("true");
+    expect(regFocusSpy).toHaveBeenCalled();
+    expect(fetchMock).toHaveBeenCalledTimes(1); // submit NOT called
+
+    // Invalid format keeps input & shows format error
+    fireEvent.change(regInput, { target: { value: "1234" } });
+    expect(regInput.value).toBe("1234");
+    fireEvent.click(screen.getByTestId("business-submit-review-button"));
+    expect(document.getElementById("biz-reg-error")?.textContent).toContain("000-00-00000 형식");
+
+    // Valid BRN clears inline error and sends registration_number on submit
+    fireEvent.change(regInput, { target: { value: "000-00-00001" } });
+    expect(document.getElementById("biz-reg-error")).toBeNull();
+    fireEvent.click(screen.getByTestId("business-submit-review-button"));
+
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
+    expect(fetchMock.mock.calls[1][0]).toBe("/api/v1/merchant/businesses/biz-draft-1/submit");
+    const submitBody = JSON.parse(fetchMock.mock.calls[1][1]?.body as string);
+    expect(submitBody.registration_number).toBe("000-00-00001");
+  });
+
+  it("OPTION-A-UI: RestroomForm and RestroomPolicyManager enforce unified required-field errors and focus", async () => {
+    render(
+      <RestroomForm
+        businessId="11111111-1111-4111-8111-111111111111"
+        mode="create"
+      />
+    );
+
+    // Enable deposit_with_ad and clear amount + leave PIN empty
+    fireEvent.click(screen.getByLabelText(/보증금 이용/));
+    const depositInput = screen.getByTestId("restroom-deposit-amount-input") as HTMLInputElement;
+    fireEvent.change(depositInput, { target: { value: "" } });
+    fireEvent.change(screen.getByLabelText(/출입 방식/), {
+      target: { value: "pin" },
+    });
+    expect((screen.getByTestId("restroom-initial-pin-input") as HTMLInputElement).maxLength).toBe(20);
+
+    fireEvent.submit(screen.getByTestId("merchant-restroom-form"));
+    expect(document.getElementById("restroom-name-error")?.textContent).toBe(
+      "반드시 채워야 하는 값입니다."
+    );
+    expect(document.getElementById("restroom-road-address-error")?.textContent).toBe(
+      "반드시 채워야 하는 값입니다."
+    );
+    expect(document.getElementById("restroom-initial-pin-error")?.textContent).toBe(
+      "반드시 채워야 하는 값입니다."
+    );
+    expect(document.getElementById("restroom-deposit-amount-error")?.textContent).toBe(
+      "반드시 채워야 하는 값입니다."
+    );
+
+    // RestroomPolicyManager validation on empty deposit amount
+    render(
+      <RestroomPolicyManager
+        restroomId="11111111-1111-4111-8111-111111111112"
+        policies={[
+          {
+            id: "pol-1",
+            restroom_id: "11111111-1111-4111-8111-111111111112",
+            version: 1,
+            access_mode: "free",
+            deposit_amount_krw: 0,
+            refund_eligible: false,
+            receipt_window_hours: null,
+            min_purchase_krw: null,
+            is_active: true,
+            effective_from: "2026-12-06T00:00:00Z",
+            created_by: "u-1",
+            created_at: "2026-12-06T00:00:00Z",
+          },
+        ]}
+      />
+    );
+
+    const policyAmountInput = screen.getByTestId("policy-deposit-amount-input") as HTMLInputElement;
+    const focusSpy = vi.spyOn(policyAmountInput, "focus");
+    fireEvent.change(policyAmountInput, { target: { value: "" } });
+    fireEvent.click(screen.getByTestId("create-policy-button"));
+
+    expect(document.getElementById("policy-deposit-amount-error")?.textContent).toBe(
+      "반드시 채워야 하는 값입니다."
+    );
+    expect(policyAmountInput.getAttribute("aria-invalid")).toBe("true");
+    expect(focusSpy).toHaveBeenCalled();
+
+    fireEvent.change(policyAmountInput, { target: { value: "500" } });
+    expect(document.getElementById("policy-deposit-amount-error")).toBeNull();
+  });
+
+  it("OPTION-A-UI: AdminBusinessesClient disables approval without pending verification while keeping reject enabled", async () => {
+    const mockBusinesses = [
+      {
+        id: "biz-no-verif",
+        name: "KIFF 카페",
+        category: "카페",
+        road_address: "경기도 수원시 팔달구 1",
+        registration_status: "pending",
+        role: "admin",
+        created_by: "u-1",
+        applicant_name: "테스트점주",
+        rejection_reason: null,
+        created_at: "2026-12-06T00:00:00Z",
+        updated_at: "2026-12-06T00:00:00Z",
+      },
+      {
+        id: "biz-with-verif",
+        name: "인증 완료 대기 카페",
+        category: "카페",
+        road_address: "경기도 수원시 팔달구 2",
+        registration_status: "pending",
+        role: "admin",
+        created_by: "u-1",
+        applicant_name: "테스트점주",
+        rejection_reason: null,
+        created_at: "2026-12-06T00:00:00Z",
+        updated_at: "2026-12-06T00:00:00Z",
+      },
+    ];
+
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (url) => {
+      const u = String(url);
+      if (u.includes("/api/v1/admin/businesses/biz-no-verif")) {
+        return {
+          ok: true,
+          json: async () => ({
+            ok: true,
+            business: {
+              ...mockBusinesses[0],
+              verifications: [],
+              members: [],
+              hours: [],
+              audit_logs: [],
+              applicant_profile: null,
+            },
+          }),
+        } as Response;
+      }
+      if (u.includes("/api/v1/admin/businesses/biz-with-verif")) {
+        return {
+          ok: true,
+          json: async () => ({
+            ok: true,
+            business: {
+              ...mockBusinesses[1],
+              verifications: [
+                {
+                  id: "v-1",
+                  business_id: "biz-with-verif",
+                  submitted_by: "u-1",
+                  method: "document",
+                  registration_number: "000-00-00001",
+                  evidence_storage_path: null,
+                  status: "pending",
+                  reviewed_by: null,
+                  reviewed_at: null,
+                  review_notes: null,
+                  created_at: "2026-12-06T00:00:00Z",
+                },
+              ],
+              members: [],
+              hours: [],
+              audit_logs: [],
+              applicant_profile: null,
+            },
+          }),
+        } as Response;
+      }
+      return {
+        ok: true,
+        json: async () => ({ ok: true, businesses: mockBusinesses, count: 2 }),
+      } as Response;
+    });
+
+    render(<AdminBusinessesClient />);
+    await waitFor(() => expect(screen.getByTestId("inspect-business-biz-no-verif")).toBeDefined());
+
+    // Store without verification: approve disabled + blocked notice + reject enabled
+    fireEvent.click(screen.getByTestId("inspect-business-biz-no-verif"));
+    await waitFor(() => expect(screen.getByTestId("admin-approval-blocked-notice")).toBeDefined());
+    expect((screen.getByTestId("admin-approve-button") as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByTestId("admin-reject-toggle-button") as HTMLButtonElement).disabled).toBe(false);
+
+    // Store with valid pending verification: approve enabled + notice hidden
+    fireEvent.click(screen.getByTestId("inspect-business-biz-with-verif"));
+    await waitFor(() =>
+      expect((screen.getByTestId("admin-approve-button") as HTMLButtonElement).disabled).toBe(false)
+    );
+    expect(screen.queryByTestId("admin-approval-blocked-notice")).toBeNull();
   });
 });

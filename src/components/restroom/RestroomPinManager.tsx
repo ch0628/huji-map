@@ -157,7 +157,7 @@ export default function RestroomPinManager({
 
     const nextErrors: Record<string, string> = {};
     if (!pin.trim()) {
-      nextErrors.pin = "도어락 비밀번호를 입력해 주세요.";
+      nextErrors.pin = "반드시 채워야 하는 값입니다.";
     } else {
       const parsed = setRestroomPinSchema.safeParse({ pin });
       if (!parsed.success) {
@@ -165,7 +165,7 @@ export default function RestroomPinManager({
           parsed.error.issues[0]?.message ||
           "숫자 및 *, # 기호로 4~20자리를 입력해 주세요.";
       } else if (!pinConfirm.trim()) {
-        nextErrors.pinConfirm = "동일한 도어락 비밀번호를 한 번 더 입력해 주세요.";
+        nextErrors.pinConfirm = "반드시 채워야 하는 값입니다.";
       } else if (parsed.data.pin !== pinConfirm.trim()) {
         nextErrors.pinConfirm = "입력한 비밀번호와 확인 비밀번호가 일치하지 않습니다.";
       }
@@ -406,13 +406,18 @@ export default function RestroomPinManager({
                   aria-invalid={Boolean(fieldErrors.pin)}
                   aria-describedby={fieldErrors.pin ? "restroom-pin-error" : undefined}
                   onChange={(e) => {
-                    setPin(e.target.value);
-                    if (fieldErrors.pin) {
+                    const nextVal = e.target.value;
+                    setPin(nextVal);
+                    if (
+                      fieldErrors.pin &&
+                      setRestroomPinSchema.safeParse({ pin: nextVal }).success
+                    ) {
                       setFieldErrors((prev) => {
                         const next = { ...prev };
                         delete next.pin;
                         return next;
                       });
+                      setErrorMessage(null);
                     }
                   }}
                   disabled={isSubmitting || !encryptionConfigured}
@@ -454,13 +459,19 @@ export default function RestroomPinManager({
                   aria-invalid={Boolean(fieldErrors.pinConfirm)}
                   aria-describedby={fieldErrors.pinConfirm ? "restroom-pin-confirm-error" : undefined}
                   onChange={(e) => {
-                    setPinConfirm(e.target.value);
-                    if (fieldErrors.pinConfirm) {
+                    const nextVal = e.target.value;
+                    setPinConfirm(nextVal);
+                    if (
+                      fieldErrors.pinConfirm &&
+                      nextVal.trim() &&
+                      nextVal.trim() === pin.trim()
+                    ) {
                       setFieldErrors((prev) => {
                         const next = { ...prev };
                         delete next.pinConfirm;
                         return next;
                       });
+                      setErrorMessage(null);
                     }
                   }}
                   disabled={isSubmitting || !encryptionConfigured}

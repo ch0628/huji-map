@@ -15,8 +15,21 @@ function isZeroZeroPlaceholder(lat: number, lng: number): boolean {
 }
 
 /** Mirrors the CHECK constraints in 20261108000000_business_backend.sql. */
-const REGISTRATION_NUMBER_REGEX = /^[0-9]{3}-?[0-9]{2}-?[0-9]{5}$/;
+export const REGISTRATION_NUMBER_REGEX = /^[0-9]{3}-?[0-9]{2}-?[0-9]{5}$/;
 const HTTP_URL_REGEX = /^https?:\/\//i;
+
+const optionalRegistrationNumberSchema = z.preprocess(
+  (value) => (typeof value === "string" && value.trim() === "" ? null : value),
+  z
+    .string()
+    .trim()
+    .regex(
+      REGISTRATION_NUMBER_REGEX,
+      "사업자등록번호는 000-00-00000 형식(숫자 10자리)이어야 합니다."
+    )
+    .optional()
+    .nullable()
+);
 
 export const createBusinessSchema = z
   .object({
@@ -78,15 +91,7 @@ export const createBusinessSchema = z
       .nullable(),
     // 사업자등록번호는 private 검증 근거로만 저장되며 응답/로그에 노출하지 않는다.
     // 영업 리드(lead) 연결은 관리자 전용 흐름(TASK 08)에서만 수행하므로 클라이언트 입력으로 받지 않는다.
-    registration_number: z
-      .string()
-      .trim()
-      .regex(
-        REGISTRATION_NUMBER_REGEX,
-        "사업자등록번호는 000-00-00000 형식(숫자 10자리)이어야 합니다."
-      )
-      .optional()
-      .nullable(),
+    registration_number: optionalRegistrationNumberSchema,
   })
   .superRefine((data, ctx) => {
     if (isZeroZeroPlaceholder(data.latitude, data.longitude)) {
@@ -164,6 +169,7 @@ export const updateBusinessSchema = z
       .regex(HTTP_URL_REGEX, "웹사이트 URL은 http:// 또는 https://로 시작해야 합니다.")
       .nullable()
       .optional(),
+    registration_number: optionalRegistrationNumberSchema,
   })
   .strict()
   .superRefine((data, ctx) => {
@@ -199,6 +205,7 @@ export const submitBusinessSchema = z
   .object({
     confirm: z.boolean().optional(),
     notes: z.string().trim().max(500, "메모는 최대 500자까지 입력할 수 있습니다.").optional(),
+    registration_number: optionalRegistrationNumberSchema,
   })
   .optional();
 

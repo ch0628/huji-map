@@ -1,9 +1,17 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
-import type { Business, BusinessRegistrationStatus } from "@/lib/businesses/types";
-import { createBusinessSchema } from "@/lib/businesses/validation";
+import type {
+  Business,
+  BusinessDetail,
+  BusinessRegistrationStatus,
+} from "@/lib/businesses/types";
+import {
+  REGISTRATION_NUMBER_REGEX,
+  createBusinessSchema,
+  updateBusinessSchema,
+} from "@/lib/businesses/validation";
 import type { AddressSearchFn, AddressSearchResult } from "@/lib/maps/address-search";
 import AddressSearchField from "@/components/map/AddressSearchField";
 import { focusFirstErrorField } from "@/lib/forms/validation-ux";
@@ -21,7 +29,7 @@ function isPresetBusinessCategory(value: string): boolean {
 }
 
 interface BusinessFormProps {
-  initialData?: Business | null;
+  initialData?: BusinessDetail | Business | null;
   mode?: "create" | "edit";
   onSuccess?: (business: Business) => void;
   addressSearchFn?: AddressSearchFn;
@@ -85,6 +93,23 @@ export default function BusinessForm({
     initialData?.website_url ?? ""
   );
   const [registrationNumber, setRegistrationNumber] = useState("");
+  const derivedHasRegistrationNumber = Boolean(
+    initialData && "has_registration_number" in initialData
+      ? initialData.has_registration_number
+      : initialData &&
+          "verifications" in initialData &&
+          Array.isArray(initialData.verifications) &&
+          initialData.verifications.some((v) => v.method === "document")
+  );
+  const [hasSavedRegistrationNumber, setHasSavedRegistrationNumber] = useState(
+    derivedHasRegistrationNumber
+  );
+
+  useEffect(() => {
+    if (derivedHasRegistrationNumber) {
+      setHasSavedRegistrationNumber(true);
+    }
+  }, [derivedHasRegistrationNumber]);
 
   // UI status
   const [isSubmitting, setIsSubmitting] = useState(false);
@@ -124,24 +149,37 @@ export default function BusinessForm({
     });
   };
 
-  const validateForm = () => {
+  const validateForm = (intent: "save" | "submit" = "save") => {
     setFieldErrors({});
     setErrorBanner(null);
 
     const errors: Record<string, string> = {};
     if (!isApproved || mode === "create") {
       if (!name.trim()) {
-        errors.name = "가게 이름을 입력해 주세요.";
+        errors.name = "반드시 채워야 하는 값입니다.";
       }
       if (!category.trim()) {
-        errors.category = "업종을 선택하거나 직접 입력해 주세요.";
+        errors.category = "반드시 채워야 하는 값입니다.";
       }
-      if (!roadAddress.trim() || !hasValidCoordinates) {
+      if (!roadAddress.trim()) {
+        errors.road_address = "반드시 채워야 하는 값입니다.";
+        errors.coordinates = "반드시 채워야 하는 값입니다.";
+      } else if (!hasValidCoordinates) {
+        errors.road_address = "주소 검색을 통해 위치를 선택해 주세요.";
         errors.coordinates = "주소 검색을 통해 위치를 선택해 주세요.";
-        if (!roadAddress.trim()) {
-          errors.road_address = "주소 검색을 통해 도로명주소를 선택해 주세요.";
-        }
       }
+    }
+
+    const trimmedRegNum = registrationNumber.trim();
+    if (trimmedRegNum && !REGISTRATION_NUMBER_REGEX.test(trimmedRegNum)) {
+      errors.registration_number =
+        "사업자등록번호는 000-00-00000 형식(숫자 10자리)이어야 합니다.";
+    } else if (
+      intent === "submit" &&
+      !trimmedRegNum &&
+      !hasSavedRegistrationNumber
+    ) {
+      errors.registration_number = "반드시 채워야 하는 값입니다.";
     }
 
     if (mode === "create") {
@@ -156,7 +194,7 @@ export default function BusinessForm({
         longitude: hasValidCoordinates ? longitude! : -999,
         phone: phone || null,
         website_url: websiteUrl || null,
-        registration_number: registrationNumber || null,
+        registration_number: trimmedRegNum || null,
       });
 
       if (!parsed.success) {
@@ -167,21 +205,61 @@ export default function BusinessForm({
           }
           if (!errors[path]) {
             if (path === "website_url") {
-              errors[path] = "http:// 또는 https://로 시작하는 올바른 웹 주소를 입력해 주세요.";
+              errors[path] = "웹사이트 URL은 http:// 또는 https://로 시작해야 합니다.";
             } else if (path === "registration_number") {
-              errors[path] = "사업자등록번호 10자리 숫자(예: 123-45-67890)를 입력해 주세요.";
-            } else if (path === "name") {
-              errors[path] = "가게 이름을 입력해 주세요.";
-            } else if (path === "category") {
-              errors[path] = "업종을 선택하거나 직접 입력해 주세요.";
+              errors[path] =
+                "사업자등록번호는 000-00-00000 형식(숫자 10자리)이어야 합니다.";
+            } else if (path === "name" && !name.trim()) {
+              errors[path] = "반드시 채워야 하는 값입니다.";
+            } else if (path === "category" && !category.trim()) {
+              errors[path] = "반드시 채워야 하는 값입니다.";
             } else {
               errors[path] = issue.message;
             }
           }
         }
       }
-    } else if (websiteUrl.trim() && !/^https?:\/\//i.test(websiteUrl.trim())) {
-      errors.website_url = "http:// 또는 https://로 시작하는 올바른 웹 주소를 입력해 주세요.";
+    } else {
+      const parsed = updateBusinessSchema.safeParse({
+        ...(isApproved
+          ? {}
+          : {
+              name,
+              category,
+              road_address: roadAddress,
+              jibun_address: jibunAddress || null,
+              address_detail: addressDetail || null,
+              latitude: hasValidCoordinates ? latitude! : -999,
+              longitude: hasValidCoordinates ? longitude! : -999,
+            }),
+        description: description || null,
+        phone: phone || null,
+        website_url: websiteUrl || null,
+        registration_number: trimmedRegNum || null,
+      });
+
+      if (!parsed.success) {
+        for (const issue of parsed.error.issues) {
+          const path = issue.path[0]?.toString() ?? "general";
+          if ((path === "latitude" || path === "longitude" || path === "road_address") && (!hasValidCoordinates || isApproved)) {
+            continue;
+          }
+          if (!errors[path]) {
+            if (path === "website_url") {
+              errors[path] = "웹사이트 URL은 http:// 또는 https://로 시작해야 합니다.";
+            } else if (path === "registration_number") {
+              errors[path] =
+                "사업자등록번호는 000-00-00000 형식(숫자 10자리)이어야 합니다.";
+            } else if (path === "name" && !name.trim()) {
+              errors[path] = "반드시 채워야 하는 값입니다.";
+            } else if (path === "category" && !category.trim()) {
+              errors[path] = "반드시 채워야 하는 값입니다.";
+            } else {
+              errors[path] = issue.message;
+            }
+          }
+        }
+      }
     }
 
     if (Object.keys(errors).length > 0) {
@@ -267,6 +345,10 @@ export default function BusinessForm({
           website_url: websiteUrl.trim() || null,
         };
 
+        if (registrationNumber.trim()) {
+          payload.registration_number = registrationNumber.trim();
+        }
+
         if (!isApproved) {
           if (!hasValidCoordinates) {
             throw new Error("주소 검색을 통해 위치를 선택해 주세요.");
@@ -298,6 +380,9 @@ export default function BusinessForm({
           throw new Error(data.error?.message || "가게 정보 수정에 실패했습니다.");
         }
 
+        if (registrationNumber.trim()) {
+          setHasSavedRegistrationNumber(true);
+        }
         setSuccessBanner("가게 정보가 성공적으로 수정되었습니다.");
         if (onSuccess) {
           onSuccess(data.business);
@@ -314,6 +399,7 @@ export default function BusinessForm({
   // 2. 심사 요청하기 (Submit for Review)
   const handleSubmitReview = async () => {
     if (!initialData || isReadOnly || isApproved) return;
+    if (!validateForm("submit")) return;
 
     if (!confirm("가게 정보를 검토하고 심사를 요청하시겠습니까? 심사 중에는 정보 수정이 제한됩니다.")) {
       return;
@@ -324,6 +410,49 @@ export default function BusinessForm({
     setSuccessBanner(null);
 
     try {
+      const hasFieldChanges =
+        name.trim() !== (initialData.name ?? "") ||
+        category.trim() !== (initialData.category ?? "") ||
+        (description.trim() || null) !== (initialData.description ?? null) ||
+        roadAddress.trim() !== (initialData.road_address ?? "") ||
+        (jibunAddress.trim() || null) !== (initialData.jibun_address ?? null) ||
+        (addressDetail.trim() || null) !== (initialData.address_detail ?? null) ||
+        latitude !== initialData.latitude ||
+        longitude !== initialData.longitude ||
+        (phone.trim() || null) !== (initialData.phone ?? null) ||
+        (websiteUrl.trim() || null) !== (initialData.website_url ?? null);
+
+      if (hasFieldChanges && hasValidCoordinates) {
+        const patchRes = await fetch(`/api/v1/merchant/businesses/${initialData.id}`, {
+          method: "PATCH",
+          headers: {
+            "Content-Type": "application/json",
+            "x-idempotency-key": crypto.randomUUID(),
+          },
+          body: JSON.stringify({
+            name: name.trim(),
+            category: category.trim(),
+            description: description.trim() || null,
+            road_address: roadAddress.trim(),
+            jibun_address: jibunAddress.trim() || null,
+            address_detail: addressDetail.trim() || null,
+            latitude: latitude!,
+            longitude: longitude!,
+            phone: phone.trim() || null,
+            website_url: websiteUrl.trim() || null,
+          }),
+        });
+        const patchData = await patchRes.json();
+        if (!patchRes.ok || !patchData.ok) {
+          if (patchRes.status === 401) {
+            router.push(`/login?returnTo=/merchant/businesses/${initialData.id}&reason=login_required`);
+            return;
+          }
+          throw new Error(patchData.error?.message || "수정 내용 저장 후 심사 요청에 실패했습니다.");
+        }
+      }
+
+      const trimmedRegNum = registrationNumber.trim();
       const idempotencyKey = crypto.randomUUID();
       const res = await fetch(`/api/v1/merchant/businesses/${initialData.id}/submit`, {
         method: "POST",
@@ -331,6 +460,9 @@ export default function BusinessForm({
           "Content-Type": "application/json",
           "x-idempotency-key": idempotencyKey,
         },
+        body: JSON.stringify(
+          trimmedRegNum ? { registration_number: trimmedRegNum } : {}
+        ),
       });
 
       const data = await res.json();
@@ -342,6 +474,9 @@ export default function BusinessForm({
         throw new Error(data.error?.message || "심사 요청에 실패했습니다.");
       }
 
+      if (trimmedRegNum) {
+        setHasSavedRegistrationNumber(true);
+      }
       setSuccessBanner("관리자에게 심사 요청이 제출되었습니다. (심사 대기 중)");
       if (onSuccess) {
         onSuccess(data.business);
@@ -578,8 +713,14 @@ export default function BusinessForm({
             aria-invalid={Boolean(fieldErrors.website_url)}
             aria-describedby={fieldErrors.website_url ? "biz-website-error" : undefined}
             onChange={(e) => {
-              setWebsiteUrl(e.target.value);
-              clearFieldError("website_url");
+              const nextVal = e.target.value;
+              setWebsiteUrl(nextVal);
+              if (
+                !nextVal.trim() ||
+                (/^https?:\/\//i.test(nextVal.trim()) && nextVal.trim().length <= 300)
+              ) {
+                clearFieldError("website_url");
+              }
             }}
             placeholder="예: https://instagram.com/my_cafe"
             maxLength={300}
@@ -594,31 +735,53 @@ export default function BusinessForm({
           )}
         </div>
 
-        {/* 사업자등록번호 (신규 등록 시에만 안전하게 입력받음) */}
-        {mode === "create" && (
+        {/* 사업자등록번호 (신규 등록 및 임시저장/반려 수정 시 입력 가능, 심사 요청 시 필수) */}
+        {(mode === "create" || !isApproved) && (
           <div>
             <label htmlFor="biz-reg-number" className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
-              사업자등록번호 (선택)
+              사업자등록번호 <span className="text-rose-500">*</span>{" "}
+              <span className="font-normal text-slate-500 dark:text-slate-400">
+                (심사 신청 시 필수 · 임시저장은 선택)
+              </span>
             </label>
             <input
               id="biz-reg-number"
               name="registration_number"
               type="text"
+              required
+              disabled={isReadOnly || isApproved}
               value={registrationNumber}
               aria-invalid={Boolean(fieldErrors.registration_number)}
-              aria-describedby={fieldErrors.registration_number ? "biz-reg-error" : undefined}
+              aria-describedby={
+                fieldErrors.registration_number ? "biz-reg-error" : "biz-reg-hint"
+              }
               onChange={(e) => {
-                setRegistrationNumber(e.target.value);
-                clearFieldError("registration_number");
+                const nextVal = e.target.value;
+                setRegistrationNumber(nextVal);
+                const trimmed = nextVal.trim();
+                if (
+                  REGISTRATION_NUMBER_REGEX.test(trimmed) ||
+                  (trimmed === "" && hasSavedRegistrationNumber)
+                ) {
+                  clearFieldError("registration_number");
+                }
               }}
-              placeholder="예: 123-45-67890 (숫자 10자리)"
+              placeholder={
+                hasSavedRegistrationNumber
+                  ? "이미 등록됨 · 변경 시 새 번호 입력 (예: 123-45-67890)"
+                  : "예: 123-45-67890 (숫자 10자리)"
+              }
               maxLength={12}
-              className={`mt-1 flex min-h-[44px] w-full rounded-xl border bg-white px-3 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500 dark:bg-slate-800 dark:text-white ${
-                fieldErrors.registration_number ? "border-rose-500 ring-1 ring-rose-500/30" : "border-slate-300 dark:border-slate-700"
+              className={`mt-1 flex min-h-[44px] w-full rounded-xl border bg-white px-3 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500 disabled:bg-slate-100 disabled:text-slate-500 dark:bg-slate-800 dark:text-white dark:disabled:bg-slate-900 ${
+                fieldErrors.registration_number
+                  ? "border-rose-500 ring-1 ring-rose-500/30"
+                  : "border-slate-300 dark:border-slate-700"
               }`}
             />
-            <p className="mt-1 text-[11px] text-slate-500">
-              * 사업자등록번호는 비공개 검증 근거로만 안전하게 저장되며, 일반 사용자 및 화면에 노출되지 않습니다.
+            <p id="biz-reg-hint" className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
+              {hasSavedRegistrationNumber
+                ? "✓ 등록된 사업자등록번호가 안전하게 보관되어 있습니다. 변경이 필요한 경우에만 새로 입력해 주세요."
+                : "* 사업자등록번호는 비공개 검증 근거로만 안전하게 저장되며, 일반 사용자 및 화면에 노출되지 않습니다."}
             </p>
             {fieldErrors.registration_number && (
               <p id="biz-reg-error" role="alert" className="mt-1 text-xs font-medium text-rose-600 dark:text-rose-400">

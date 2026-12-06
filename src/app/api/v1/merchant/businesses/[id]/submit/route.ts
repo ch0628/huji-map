@@ -6,7 +6,11 @@ import {
   requireAuth,
 } from "@/lib/auth";
 import { createServerClientInstance } from "@/lib/supabase/server";
-import { submitBusinessForMerchant } from "@/lib/businesses";
+import {
+  submitBusinessForMerchant,
+  submitBusinessSchema,
+  type SubmitBusinessInput,
+} from "@/lib/businesses";
 
 interface RouteContext {
   params: Promise<{ id: string }>;
@@ -51,6 +55,44 @@ export async function POST(request: Request, context: RouteContext) {
     const supabase = await createServerClientInstance();
     const session = await requireAuth(supabase);
 
+    const rawBody = await request.text();
+    let parsedInput: SubmitBusinessInput = undefined;
+    if (rawBody.trim() !== "") {
+      let bodyJson: unknown;
+      try {
+        bodyJson = JSON.parse(rawBody);
+      } catch {
+        return NextResponse.json(
+          {
+            ok: false,
+            error: {
+              code: "INVALID_JSON",
+              message: "요청 본문이 올바른 JSON 형식이 아닙니다.",
+            },
+            requestId,
+          },
+          { status: 400 }
+        );
+      }
+
+      const parsed = submitBusinessSchema.safeParse(bodyJson);
+      if (!parsed.success) {
+        const firstIssue = parsed.error.issues[0];
+        return NextResponse.json(
+          {
+            ok: false,
+            error: {
+              code: "VALIDATION_ERROR",
+              message: firstIssue?.message ?? "심사 요청 입력값 검증에 실패했습니다.",
+            },
+            requestId,
+          },
+          { status: 400 }
+        );
+      }
+      parsedInput = parsed.data;
+    }
+
     const idempotencyKey =
       request.headers.get("x-idempotency-key") ??
       request.headers.get("idempotency-key");
@@ -72,7 +114,11 @@ export async function POST(request: Request, context: RouteContext) {
       );
     }
 
-    const business = await submitBusinessForMerchant(supabase, id);
+    const business = await submitBusinessForMerchant(
+      supabase,
+      id,
+      parsedInput?.registration_number
+    );
 
     return NextResponse.json(
       {

@@ -179,6 +179,19 @@ export const createMerchantRestroomSchema = z
         path: ["latitude"],
       });
     }
+    const isFree =
+      data.policy_mode === "free_with_ad" || data.access_mode === "free";
+    if (
+      !isFree &&
+      data.deposit_amount_krw !== undefined &&
+      data.deposit_amount_krw <= 0
+    ) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: "테스트 보증금 모드에서는 보증금을 1원 이상으로 입력해 주세요.",
+        path: ["deposit_amount_krw"],
+      });
+    }
   });
 
 export type CreateMerchantRestroomInput = z.infer<typeof createMerchantRestroomSchema>;

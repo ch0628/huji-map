@@ -102,9 +102,21 @@ export default function AddressSearchField({
                   void handleSearch();
                 }
               }}
+              aria-invalid={
+                Boolean(roadAddressError || coordinatesError) || undefined
+              }
+              aria-describedby={
+                roadAddressError
+                  ? `${roadAddressInputId}-error`
+                  : undefined
+              }
               placeholder="예: 경기도 수원시 팔달구 매산로 1 또는 매산로1가 18"
               data-testid="address-search-input"
-              className="flex min-h-[44px] min-w-0 flex-1 rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs text-slate-900 placeholder:text-slate-400 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500/20 dark:border-slate-700 dark:bg-slate-800 dark:text-white"
+              className={`flex min-h-[44px] min-w-0 flex-1 rounded-xl border bg-white px-3 py-2 text-xs text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 dark:bg-slate-800 dark:text-white ${
+                roadAddressError || coordinatesError
+                  ? "border-rose-500 ring-1 ring-rose-500/30 focus:border-rose-500 focus:ring-rose-500/20"
+                  : "border-slate-300 focus:border-blue-500 focus:ring-blue-500/20 dark:border-slate-700"
+              }`}
             />
             <button
               type="button"
@@ -198,15 +210,25 @@ export default function AddressSearchField({
           required
           disabled={disabled}
           value={roadAddress}
+          aria-invalid={Boolean(roadAddressError) || undefined}
+          aria-describedby={
+            roadAddressError ? `${roadAddressInputId}-error` : undefined
+          }
           placeholder="위 주소 검색에서 주소를 선택하면 자동으로 입력됩니다."
           className={`mt-1 flex min-h-[44px] w-full rounded-xl border px-3 py-2 text-xs text-slate-900 placeholder:text-slate-400 focus:outline-none ${
             disabled
               ? "cursor-not-allowed border-slate-200 bg-slate-100 text-slate-500 dark:border-slate-700 dark:bg-slate-800/40"
-              : "border-slate-300 bg-slate-50 dark:border-slate-700 dark:bg-slate-800/70 dark:text-white"
-          } ${roadAddressError ? "border-rose-400" : ""}`}
+              : roadAddressError
+                ? "border-rose-500 bg-rose-50/40 ring-1 ring-rose-500/30 dark:border-rose-500 dark:bg-rose-950/20 dark:text-white"
+                : "border-slate-300 bg-slate-50 dark:border-slate-700 dark:bg-slate-800/70 dark:text-white"
+          }`}
         />
         {roadAddressError && (
-          <p className="mt-1 text-xs text-rose-600 dark:text-rose-400">
+          <p
+            id={`${roadAddressInputId}-error`}
+            role="alert"
+            className="mt-1 text-xs font-medium text-rose-600 dark:text-rose-400"
+          >
             {roadAddressError}
           </p>
         )}

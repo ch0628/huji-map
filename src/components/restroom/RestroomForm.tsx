@@ -306,15 +306,18 @@ export default function RestroomForm({
     const validationErrors: Record<string, string> = {};
 
     if (!name.trim()) {
-      validationErrors.name = "화장실 이름을 입력해 주세요.";
+      validationErrors.name = "반드시 채워야 하는 값입니다.";
     }
 
-    if (!isPublished && (!roadAddress.trim() || !hasValidCoordinates)) {
+    if (!isPublished) {
       if (!roadAddress.trim()) {
-        validationErrors.road_address = "주소 검색을 통해 도로명주소를 선택해 주세요.";
+        validationErrors.road_address = "반드시 채워야 하는 값입니다.";
+        validationErrors.coordinates = "반드시 채워야 하는 값입니다.";
+      } else if (!hasValidCoordinates) {
+        validationErrors.road_address = "주소 검색을 통해 위치를 선택해 주세요.";
+        validationErrors.coordinates =
+          "주소 검색을 통해 도로명주소 또는 지번주소를 선택해 위치를 확정해 주세요.";
       }
-      validationErrors.coordinates =
-        "주소 검색을 통해 도로명주소 또는 지번주소를 선택해 위치를 확정해 주세요.";
     }
 
     const { hours: hoursPayload, error: hoursError } = buildHoursPayload();
@@ -324,12 +327,16 @@ export default function RestroomForm({
 
     let parsedDepositAmount: number | undefined;
     if (mode === "create" && policyMode === "deposit_with_ad") {
-      const num = Number(depositAmountInput);
-      if (!Number.isInteger(num) || num <= 0) {
-        validationErrors.deposit_amount_krw =
-          "테스트 보증금 금액은 1원 이상의 정수로 입력해 주세요.";
+      if (!depositAmountInput.trim()) {
+        validationErrors.deposit_amount_krw = "반드시 채워야 하는 값입니다.";
       } else {
-        parsedDepositAmount = num;
+        const num = Number(depositAmountInput);
+        if (!Number.isInteger(num) || num <= 0) {
+          validationErrors.deposit_amount_krw =
+            "테스트 보증금 금액은 1원 이상의 정수로 입력해 주세요.";
+        } else {
+          parsedDepositAmount = num;
+        }
       }
     }
 
@@ -340,13 +347,15 @@ export default function RestroomForm({
         initialPin.trim().length > 0 || initialPinConfirm.trim().length > 0;
       if (action === "submit_review" || hasAnyPinInput) {
         if (!initialPin.trim()) {
-          validationErrors.pin = "도어락 비밀번호를 입력해 주세요.";
+          validationErrors.pin = "반드시 채워야 하는 값입니다.";
         } else {
           const parsedPin = setRestroomPinSchema.safeParse({ pin: initialPin });
           if (!parsedPin.success) {
             validationErrors.pin =
               parsedPin.error.issues[0]?.message ||
               "도어락 비밀번호(숫자·*·# 4~20자)를 입력해 주세요.";
+          } else if (!initialPinConfirm.trim()) {
+            validationErrors.pin_confirm = "반드시 채워야 하는 값입니다.";
           } else if (parsedPin.data.pin !== initialPinConfirm.trim()) {
             validationErrors.pin_confirm =
               "입력한 비밀번호와 확인 비밀번호가 일치하지 않습니다.";
@@ -436,6 +445,20 @@ export default function RestroomForm({
               if (key) errors[String(key)] = issue.message;
             });
             setFieldErrors(errors);
+            setServerError(
+              validation.error.issues[0]?.message || "입력값을 확인해 주세요."
+            );
+            focusFirstErrorField(
+              ["name", "road_address", "latitude", "deposit_amount_krw", "hours"],
+              errors,
+              {
+                name: "restroom-name",
+                road_address: "restroom-road-address-search",
+                latitude: "restroom-road-address-search",
+                deposit_amount_krw: "restroom-deposit-amount",
+                hours: "restroom-hours-editor",
+              }
+            );
             return;
           }
 
@@ -613,6 +636,19 @@ export default function RestroomForm({
             if (key) errors[String(key)] = issue.message;
           });
           setFieldErrors(errors);
+          setServerError(
+            validation.error.issues[0]?.message || "입력값을 확인해 주세요."
+          );
+          focusFirstErrorField(
+            ["name", "road_address", "latitude", "hours"],
+            errors,
+            {
+              name: "restroom-name",
+              road_address: "restroom-road-address-search",
+              latitude: "restroom-road-address-search",
+              hours: "restroom-hours-editor",
+            }
+          );
           return;
         }
 
@@ -860,7 +896,7 @@ export default function RestroomForm({
               </button>
             </div>
             <p className="text-[11px] text-slate-600 dark:text-slate-400 break-keep">
-              숫자 또는 `*`, `#` 조합 4~12자로 입력해 주세요. 입력한 비밀번호는 암호화되어 저장됩니다.
+              숫자 또는 `*`, `#` 조합 4~20자로 입력해 주세요. 입력한 비밀번호는 암호화되어 저장됩니다.
             </p>
 
             <div>
@@ -880,11 +916,14 @@ export default function RestroomForm({
                 aria-invalid={Boolean(fieldErrors.pin)}
                 aria-describedby={fieldErrors.pin ? "restroom-initial-pin-error" : undefined}
                 onChange={(e) => {
-                  setInitialPin(e.target.value);
-                  clearFieldError("pin");
+                  const nextVal = e.target.value;
+                  setInitialPin(nextVal);
+                  if (setRestroomPinSchema.safeParse({ pin: nextVal }).success) {
+                    clearFieldError("pin");
+                  }
                 }}
                 placeholder="예: 1234*"
-                maxLength={12}
+                maxLength={20}
                 className={`mt-1 block min-h-[44px] w-full rounded-xl border bg-white px-3 py-2 text-xs text-slate-900 focus:border-blue-500 focus:outline-none dark:bg-slate-800 dark:text-white ${
                   fieldErrors.pin
                     ? "border-rose-500 ring-1 ring-rose-500/30"
@@ -921,11 +960,14 @@ export default function RestroomForm({
                   fieldErrors.pin_confirm ? "restroom-initial-pin-confirm-error" : undefined
                 }
                 onChange={(e) => {
-                  setInitialPinConfirm(e.target.value);
-                  clearFieldError("pin_confirm");
+                  const nextVal = e.target.value;
+                  setInitialPinConfirm(nextVal);
+                  if (nextVal.trim() && nextVal.trim() === initialPin.trim()) {
+                    clearFieldError("pin_confirm");
+                  }
                 }}
                 placeholder="동일한 비밀번호를 한 번 더 입력해 주세요"
-                maxLength={12}
+                maxLength={20}
                 className={`mt-1 block min-h-[44px] w-full rounded-xl border bg-white px-3 py-2 text-xs text-slate-900 focus:border-blue-500 focus:outline-none dark:bg-slate-800 dark:text-white ${
                   fieldErrors.pin_confirm
                     ? "border-rose-500 ring-1 ring-rose-500/30"
@@ -1016,7 +1058,7 @@ export default function RestroomForm({
                       id="restroom-deposit-amount"
                       data-testid="restroom-deposit-amount-input"
                       type="number"
-                      min={100}
+                      min={1}
                       step={100}
                       value={depositAmountInput}
                       aria-invalid={Boolean(fieldErrors.deposit_amount_krw)}
@@ -1024,8 +1066,12 @@ export default function RestroomForm({
                         fieldErrors.deposit_amount_krw ? "restroom-deposit-amount-error" : undefined
                       }
                       onChange={(e) => {
-                        setDepositAmountInput(e.target.value);
-                        clearFieldError("deposit_amount_krw");
+                        const nextVal = e.target.value;
+                        setDepositAmountInput(nextVal);
+                        const num = Number(nextVal);
+                        if (nextVal.trim() && Number.isInteger(num) && num > 0) {
+                          clearFieldError("deposit_amount_krw");
+                        }
                       }}
                       className={`mt-1 block min-h-[40px] w-full rounded-lg border bg-white px-2.5 py-1.5 text-xs text-slate-900 focus:border-blue-500 focus:outline-none dark:bg-slate-800 dark:text-white ${
                         fieldErrors.deposit_amount_krw

@@ -10,6 +10,7 @@ import {
   listBusinessesForMerchant,
   requireApprovedBusinessMembership,
   submitBusinessForMerchant,
+  submitBusinessSchema,
   updateBusinessForMerchant,
   updateBusinessSchema,
   type Business,
@@ -791,6 +792,120 @@ describe("TASK 06 — Business Backend Unit & Integration Tests", () => {
       ]);
       // Status transition is a single DB call; no client-side status write exists.
       expect(touchedTables).toEqual([]);
+    });
+
+    it("forwards p_registration_number when provided and validates format + HM008", async () => {
+      expect(submitBusinessSchema.safeParse({}).success).toBe(true);
+      expect(
+        submitBusinessSchema.safeParse({ registration_number: "000-00-00001" }).success
+      ).toBe(true);
+      expect(
+        submitBusinessSchema.safeParse({ registration_number: "12345" }).success
+      ).toBe(false);
+      expect(
+        updateBusinessSchema.safeParse({ registration_number: "000-00-00002" }).success
+      ).toBe(true);
+      expect(
+        updateBusinessSchema.safeParse({ registration_number: "bad-brn" }).success
+      ).toBe(false);
+
+      const { client, rpcCalls } = createMockBusinessSupabaseClient({
+        user: { id: userA },
+        rpcResults: {
+          submit_business_for_review: {
+            data: { ...baseBiz, registration_status: "pending" },
+          },
+        },
+      });
+
+      await submitBusinessForMerchant(client, baseBiz.id, "000-00-00001");
+      expect(rpcCalls).toEqual([
+        {
+          fn: "submit_business_for_review",
+          args: {
+            p_business_id: baseBiz.id,
+            p_registration_number: "000-00-00001",
+          },
+        },
+      ]);
+
+      const { client: missingBrnClient } = createMockBusinessSupabaseClient({
+        user: { id: userA },
+        rpcResults: {
+          submit_business_for_review: {
+            error: { code: "HM008", message: "REGISTRATION_NUMBER_REQUIRED" },
+          },
+        },
+      });
+      const err = await submitBusinessForMerchant(missingBrnClient, baseBiz.id).catch((e) => e);
+      expect(err).toBeInstanceOf(AuthGuardError);
+      expect((err as AuthGuardError).status).toBe(422);
+      expect((err as AuthGuardError).userMessage).toContain("사업자등록번호를 입력해야 합니다");
+    });
+
+    it("supports updating registration_number on draft/rejected and computes has_registration_number safely", async () => {
+      const draftBiz: Business = {
+        ...baseBiz,
+        id: "biz-brn-draft",
+        registration_status: "draft",
+      };
+      const pendingVerif: BusinessVerification = {
+        id: "verif-brn-1",
+        business_id: draftBiz.id,
+        submitted_by: userA,
+        method: "document",
+        registration_number: "000-00-00001",
+        evidence_storage_path: null,
+        status: "pending",
+        reviewed_by: null,
+        reviewed_at: null,
+        review_notes: null,
+        created_at: new Date().toISOString(),
+      };
+
+      const { client, rpcCalls } = createMockBusinessSupabaseClient({
+        user: { id: userA },
+        businesses: [draftBiz],
+        members: [ownerOf(draftBiz.id)],
+        verifications: [pendingVerif],
+        rpcResults: {
+          upsert_business_registration_number: { data: true },
+          has_business_registration_number: { data: true },
+        },
+      });
+
+      const updated = await updateBusinessForMerchant(client, draftBiz.id, userA, false, {
+        registration_number: "000-00-00001",
+      });
+      expect(updated.id).toBe(draftBiz.id);
+      expect(rpcCalls).toEqual([
+        {
+          fn: "upsert_business_registration_number",
+          args: {
+            p_business_id: draftBiz.id,
+            p_registration_number: "000-00-00001",
+          },
+        },
+      ]);
+
+      const detail = await getBusinessDetailForMerchant(client, draftBiz.id, userA, false);
+      expect(detail.has_registration_number).toBe(true);
+
+      const pendingBiz: Business = {
+        ...draftBiz,
+        id: "biz-brn-pending",
+        registration_status: "pending",
+      };
+      const { client: lockedClient } = createMockBusinessSupabaseClient({
+        user: { id: userA },
+        businesses: [pendingBiz],
+        members: [ownerOf(pendingBiz.id)],
+      });
+      await expect(
+        updateBusinessForMerchant(lockedClient, pendingBiz.id, userA, false, {
+          registration_number: "000-00-00002",
+        })
+      ).rejects.toThrow("임시 저장 또는 반려 상태의 가게에서만 사업자등록번호");
     });
 
     it("maps submit state errors (already pending/approved, suspended, invalid, not found)", async () => {

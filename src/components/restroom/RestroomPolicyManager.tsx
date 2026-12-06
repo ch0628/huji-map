@@ -2,6 +2,7 @@
 
 import React, { useState } from "react";
 import type { RestroomAccessPolicy } from "@/lib/restrooms/types";
+import { focusFirstErrorField } from "@/lib/forms/validation-ux";
 
 interface RestroomPolicyManagerProps {
   restroomId: string;
@@ -18,6 +19,7 @@ export default function RestroomPolicyManager({
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [serverError, setServerError] = useState<string | null>(null);
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
+  const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
   const [showHistory, setShowHistory] = useState(false);
 
   // Active Policy
@@ -57,6 +59,7 @@ export default function RestroomPolicyManager({
 
     setServerError(null);
     setSuccessMessage(null);
+    setFieldErrors({});
 
     if (isSameAsActivePolicy) {
       setServerError("현재 적용 중인 이용 정책과 동일합니다. 다른 조건을 선택해 주세요.");
@@ -65,9 +68,25 @@ export default function RestroomPolicyManager({
 
     let depositAmountKrw: number | undefined;
     if (selectedMode === "deposit_with_ad") {
+      if (!depositAmountInput.trim()) {
+        const errors = { deposit_amount_krw: "반드시 채워야 하는 값입니다." };
+        setFieldErrors(errors);
+        setServerError("반드시 채워야 하는 값입니다.");
+        focusFirstErrorField(["deposit_amount_krw"], errors, {
+          deposit_amount_krw: "policy-deposit-amount",
+        });
+        return;
+      }
       const parsedAmount = Number(depositAmountInput);
       if (!Number.isInteger(parsedAmount) || parsedAmount <= 0) {
+        const errors = {
+          deposit_amount_krw: "테스트 보증금 금액은 1원 이상의 정수로 입력해 주세요.",
+        };
+        setFieldErrors(errors);
         setServerError("테스트 보증금 금액은 1원 이상의 정수로 입력해 주세요.");
+        focusFirstErrorField(["deposit_amount_krw"], errors, {
+          deposit_amount_krw: "policy-deposit-amount",
+        });
         return;
       }
       depositAmountKrw = parsedAmount;
@@ -221,7 +240,11 @@ export default function RestroomPolicyManager({
       </div>
 
       {/* 2. 새 정책 변경 생성 폼 */}
-      <form onSubmit={handleCreatePolicy} className="space-y-3 border-t border-slate-100 pt-4 dark:border-slate-800">
+      <form
+        onSubmit={handleCreatePolicy}
+        noValidate
+        className="space-y-3 border-t border-slate-100 pt-4 dark:border-slate-800"
+      >
         <div>
           <h3 className="text-xs font-bold text-slate-900 dark:text-white">새 이용 정책 버전 적용</h3>
           <p className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
@@ -242,7 +265,11 @@ export default function RestroomPolicyManager({
               name="change_policy_mode"
               value="free_with_ad"
               checked={selectedMode === "free_with_ad"}
-              onChange={() => setSelectedMode("free_with_ad")}
+              onChange={() => {
+                setSelectedMode("free_with_ad");
+                setFieldErrors({});
+                setServerError(null);
+              }}
               className="mt-0.5 h-4 w-4 text-blue-600 focus:ring-blue-500"
             />
             <div className="text-xs">
@@ -279,18 +306,49 @@ export default function RestroomPolicyManager({
                     htmlFor="policy-deposit-amount"
                     className="block text-[11px] font-semibold text-slate-700 dark:text-slate-300"
                   >
-                    테스트 보증금 금액 (원)
+                    테스트 보증금 금액 (원) <span className="text-rose-500">*</span>
                   </label>
                   <input
                     id="policy-deposit-amount"
                     data-testid="policy-deposit-amount-input"
                     type="number"
-                    min={100}
+                    min={1}
                     step={100}
+                    required
                     value={depositAmountInput}
-                    onChange={(e) => setDepositAmountInput(e.target.value)}
-                    className="mt-1 block min-h-[40px] w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-900 focus:border-blue-500 focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-white"
+                    aria-invalid={Boolean(fieldErrors.deposit_amount_krw)}
+                    aria-describedby={
+                      fieldErrors.deposit_amount_krw ? "policy-deposit-amount-error" : undefined
+                    }
+                    onChange={(e) => {
+                      const nextVal = e.target.value;
+                      setDepositAmountInput(nextVal);
+                      const num = Number(nextVal);
+                      if (nextVal.trim() && Number.isInteger(num) && num > 0) {
+                        setFieldErrors((prev) => {
+                          if (!prev.deposit_amount_krw) return prev;
+                          const next = { ...prev };
+                          delete next.deposit_amount_krw;
+                          return next;
+                        });
+                        setServerError(null);
+                      }
+                    }}
+                    className={`mt-1 block min-h-[40px] w-full rounded-lg border bg-white px-2.5 py-1.5 text-xs text-slate-900 focus:border-blue-500 focus:outline-none dark:bg-slate-800 dark:text-white ${
+                      fieldErrors.deposit_amount_krw
+                        ? "border-rose-500 ring-1 ring-rose-500/30"
+                        : "border-slate-300 dark:border-slate-700"
+                    }`}
                   />
+                  {fieldErrors.deposit_amount_krw && (
+                    <p
+                      id="policy-deposit-amount-error"
+                      role="alert"
+                      className="mt-1 text-xs font-medium text-rose-600 dark:text-rose-400"
+                    >
+                      {fieldErrors.deposit_amount_krw}
+                    </p>
+                  )}
                 </div>
               )}
             </div>

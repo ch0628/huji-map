@@ -352,32 +352,59 @@ export default function AdminBusinessesClient() {
                         </div>
 
                         {/* 관리자 승인 / 반려 액션 버튼 */}
-                        {selectedDetail.registration_status === "pending" && (
-                          <div className="mt-2 flex flex-col gap-2 pt-2 border-t border-slate-200 dark:border-slate-800">
-                            <div className="flex gap-2">
-                              <button
-                                type="button"
-                                data-testid="admin-approve-button"
-                                disabled={isSubmittingDecision}
-                                onClick={() => handleDecisionSubmit("approved")}
-                                className="flex min-h-[44px] flex-1 items-center justify-center rounded-xl bg-emerald-600 px-3 py-2 text-xs font-semibold text-white shadow-sm hover:bg-emerald-700 disabled:opacity-50"
-                              >
-                                {isSubmittingDecision ? "처리 중..." : "✅ 가게 승인 및 merchant 권한 부여"}
-                              </button>
-                              <button
-                                type="button"
-                                data-testid="admin-reject-toggle-button"
-                                disabled={isSubmittingDecision}
-                                onClick={() =>
-                                  setDecisionAction(decisionAction === "rejected" ? null : "rejected")
-                                }
-                                className="flex min-h-[44px] items-center justify-center rounded-xl border border-rose-300 bg-rose-50 px-3 py-2 text-xs font-semibold text-rose-700 hover:bg-rose-100 disabled:opacity-50 dark:border-rose-800 dark:bg-rose-950/40 dark:text-rose-300"
-                              >
-                                ❌ 반려하기
-                              </button>
-                            </div>
+                        {selectedDetail.registration_status === "pending" && (() => {
+                          const hasValidPendingVerification = Boolean(
+                            selectedDetail.verifications?.some(
+                              (v) =>
+                                v.status === "pending" &&
+                                (v.method !== "document" ||
+                                  (typeof v.registration_number === "string" &&
+                                    /^[0-9]{3}-?[0-9]{2}-?[0-9]{5}$/.test(
+                                      v.registration_number.trim()
+                                    )))
+                            )
+                          );
 
-                            {/* 반려 사유 입력 폼 */}
+                          return (
+                            <div className="mt-2 flex flex-col gap-2 pt-2 border-t border-slate-200 dark:border-slate-800">
+                              {!hasValidPendingVerification && (
+                                <div
+                                  role="status"
+                                  data-testid="admin-approval-blocked-notice"
+                                  className="rounded-xl border border-amber-300 bg-amber-50 p-2.5 text-[11px] font-medium text-amber-900 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-200"
+                                >
+                                  ⚠️ 대기 중인 사업자 인증 기록(사업자등록번호)이 없어 승인할 수 없습니다. <strong>반려하기</strong>로 사유를 전달하면 점주가 번호를 입력해 재심사를 요청할 수 있습니다.
+                                </div>
+                              )}
+                              <div className="flex gap-2">
+                                <button
+                                  type="button"
+                                  data-testid="admin-approve-button"
+                                  disabled={isSubmittingDecision || !hasValidPendingVerification}
+                                  title={
+                                    !hasValidPendingVerification
+                                      ? "사업자등록번호 또는 대기 중인 인증 기록이 없어 승인할 수 없습니다."
+                                      : undefined
+                                  }
+                                  onClick={() => handleDecisionSubmit("approved")}
+                                  className="flex min-h-[44px] flex-1 items-center justify-center rounded-xl bg-emerald-600 px-3 py-2 text-xs font-semibold text-white shadow-sm hover:bg-emerald-700 disabled:cursor-not-allowed disabled:opacity-50"
+                                >
+                                  {isSubmittingDecision ? "처리 중..." : "✅ 가게 승인 및 merchant 권한 부여"}
+                                </button>
+                                <button
+                                  type="button"
+                                  data-testid="admin-reject-toggle-button"
+                                  disabled={isSubmittingDecision}
+                                  onClick={() =>
+                                    setDecisionAction(decisionAction === "rejected" ? null : "rejected")
+                                  }
+                                  className="flex min-h-[44px] items-center justify-center rounded-xl border border-rose-300 bg-rose-50 px-3 py-2 text-xs font-semibold text-rose-700 hover:bg-rose-100 disabled:opacity-50 dark:border-rose-800 dark:bg-rose-950/40 dark:text-rose-300"
+                                >
+                                  ❌ 반려하기
+                                </button>
+                              </div>
+
+                              {/* 반려 사유 입력 폼 */}
                             {decisionAction === "rejected" && (
                               <div
                                 data-testid="admin-reject-panel"
@@ -418,8 +445,9 @@ export default function AdminBusinessesClient() {
                                 </div>
                               </div>
                             )}
-                          </div>
-                        )}
+                            </div>
+                          );
+                        })()}
 
                         {selectedDetail.registration_status === "approved" && (
                           <div className="rounded-lg bg-emerald-50 p-2 text-[11px] text-emerald-800 dark:bg-emerald-950/30 dark:text-emerald-300">

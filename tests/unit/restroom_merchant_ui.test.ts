@@ -87,6 +87,19 @@ describe("TASK 13: Restroom Merchant UI - Validation, Route Access & State Contr
       expect(invalidLng.success).toBe(false);
     });
 
+    it("보증금 모드 선택 시 보증금 0원 이하를 서버 스키마에서도 차단한다", () => {
+      const zeroDeposit = createMerchantRestroomSchema.safeParse({
+        business_id: validUuid,
+        name: "화장실",
+        road_address: "경기도 수원시 팔달구 매산로 1",
+        latitude: 37.2636,
+        longitude: 127.0286,
+        policy_mode: "deposit_with_ad",
+        deposit_amount_krw: 0,
+      });
+      expect(zeroDeposit.success).toBe(false);
+    });
+
     it("성별 구분 항목은 유효한 enum 값이어야 한다", () => {
       const invalidGender = createMerchantRestroomSchema.safeParse({
         business_id: validUuid,

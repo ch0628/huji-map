@@ -96,6 +96,7 @@ export interface BusinessDetail extends Business {
   members: BusinessMember[];
   hours: BusinessHours[];
   verifications?: BusinessVerificationSummary[];
+  has_registration_number?: boolean;
   my_role?: BusinessMemberRole | "admin";
 }
 

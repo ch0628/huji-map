@@ -21,7 +21,7 @@ import type {
   CreateBusinessInput,
   UpdateBusinessInput,
 } from "./validation";
-import { adminBusinessDecisionSchema } from "./validation";
+import { adminBusinessDecisionSchema, submitBusinessSchema } from "./validation";
 
 const BUSINESS_SELECT_COLUMNS =
   "id, name, category, description, road_address, jibun_address, address_detail, latitude, longitude, phone, website_url, registration_status, created_by, approved_by, approved_at, rejection_reason, created_at, updated_at";
@@ -123,7 +123,32 @@ function mapBusinessDbError(
         "이용 정지 상태의 가게는 심사를 요청할 수 없습니다.",
         "HM003"
       );
-    case "HM005":
+    case "HM005": {
+      const rawMsg = error?.message ?? "";
+      if (rawMsg.includes("VERIFICATION_REQUIRED_FOR_APPROVAL")) {
+        return new AuthGuardError(
+          "INVALID_INPUT",
+          422,
+          "사업자등록번호 또는 인증 대기 정보가 확인된 가게만 승인할 수 있습니다. 반려 후 점주에게 사업자등록번호 입력 및 재심사 요청을 안내해 주세요.",
+          "HM007"
+        );
+      }
+      if (rawMsg.includes("REGISTRATION_NUMBER_REQUIRED")) {
+        return new AuthGuardError(
+          "INVALID_INPUT",
+          422,
+          "심사를 요청하려면 사업자등록번호를 입력해야 합니다.",
+          "HM008"
+        );
+      }
+      if (rawMsg.includes("BUSINESS_INCOMPLETE_REQUIRED_FIELDS")) {
+        return new AuthGuardError(
+          "INVALID_INPUT",
+          422,
+          "가게 이름, 업종, 도로명주소, 위치 좌표를 모두 입력한 뒤 심사를 요청할 수 있습니다.",
+          "HM005"
+        );
+      }
       return new AuthGuardError(
         "INVALID_INPUT",
         422,
@@ -132,6 +157,7 @@ function mapBusinessDbError(
           : "현재 상태에서는 심사를 요청할 수 없습니다.",
         "HM005"
       );
+    }
     case "HM006":
       return new AuthGuardError(
         "INVALID_INPUT",
@@ -139,12 +165,34 @@ function mapBusinessDbError(
         "이미 반려 처리된 가게입니다.",
         "HM006"
       );
+    case "HM007":
+      return new AuthGuardError(
+        "INVALID_INPUT",
+        422,
+        "사업자등록번호 또는 인증 대기 정보가 확인된 가게만 승인할 수 있습니다. 반려 후 점주에게 사업자등록번호 입력 및 재심사 요청을 안내해 주세요.",
+        "HM007"
+      );
+    case "HM008":
+      return new AuthGuardError(
+        "INVALID_INPUT",
+        422,
+        "심사를 요청하려면 사업자등록번호를 입력해야 합니다.",
+        "HM008"
+      );
     default:
       break;
   }
 
   // 22xxx data exception, 23xxx integrity constraint violation (NOT NULL, CHECK, FK, UNIQUE)
   if (code.startsWith("22") || code.startsWith("23")) {
+    if (error?.message?.includes("INVALID_REGISTRATION_NUMBER")) {
+      return new AuthGuardError(
+        "INVALID_INPUT",
+        400,
+        "사업자등록번호는 000-00-00000 형식(숫자 10자리)이어야 합니다.",
+        `DB_${code}`
+      );
+    }
     return new AuthGuardError(
       "INVALID_INPUT",
       400,
@@ -363,6 +411,7 @@ export async function getBusinessDetailForMerchant(
 
   // Fetch verification status summaries (private columns are never selected or returned)
   let verifications: BusinessVerificationSummary[] = [];
+  let hasRegistrationNumber = false;
   if (isAdmin || myRole === "owner") {
     const { data: verifData } = await untyped
       .from("business_verifications")
@@ -370,6 +419,32 @@ export async function getBusinessDetailForMerchant(
       .eq("business_id", businessId)
       .order("created_at", { ascending: false });
     verifications = verifData || [];
+
+    if (verifications.length > 0) {
+      const rpcClient = supabase as unknown as {
+        rpc?: (
+          fn: string,
+          args: Record<string, unknown>
+        ) => Promise<{ data: unknown; error: DbErrorLike | null }>;
+      };
+      if (typeof rpcClient.rpc === "function") {
+        try {
+          const { data: hasRegData, error: hasRegError } = await rpcClient.rpc(
+            "has_business_registration_number",
+            { p_business_id: businessId }
+          );
+          if (!hasRegError && typeof hasRegData === "boolean") {
+            hasRegistrationNumber = hasRegData;
+          } else {
+            hasRegistrationNumber = verifications.some((v) => v.method === "document");
+          }
+        } catch {
+          hasRegistrationNumber = verifications.some((v) => v.method === "document");
+        }
+      } else {
+        hasRegistrationNumber = verifications.some((v) => v.method === "document");
+      }
+    }
   }
 
   return {
@@ -377,6 +452,7 @@ export async function getBusinessDetailForMerchant(
     members: (members || []) as BusinessMember[],
     hours: (hours || []) as BusinessHours[],
     verifications,
+    has_registration_number: hasRegistrationNumber,
     my_role: myRole,
   };
 }
@@ -464,23 +540,64 @@ export async function updateBusinessForMerchant(
     }
   }
 
+  const nextRegNum =
+    typeof input.registration_number === "string" && input.registration_number.trim() !== ""
+      ? input.registration_number.trim()
+      : null;
+
+  if (
+    nextRegNum !== null &&
+    currentBiz.registration_status !== "draft" &&
+    currentBiz.registration_status !== "rejected"
+  ) {
+    throw new AuthGuardError(
+      "FORBIDDEN",
+      403,
+      "임시 저장 또는 반려 상태의 가게에서만 사업자등록번호를 입력·수정할 수 있습니다."
+    );
+  }
+
   // Nothing actually changes: do not write (and do not disturb the approval state).
-  if (Object.keys(updates).length === 0) {
+  if (Object.keys(updates).length === 0 && nextRegNum === null) {
     return currentBiz as Business;
   }
 
-  const { data: updatedBiz, error: updateError } = await untyped
-    .from("businesses")
-    .update(updates)
-    .eq("id", businessId)
-    .select(BUSINESS_SELECT_COLUMNS)
-    .single();
+  let resultBiz = currentBiz as Business;
 
-  if (updateError || !updatedBiz) {
-    throw mapBusinessDbError(updateError, "가게 정보 수정 중 오류가 발생했습니다.");
+  if (Object.keys(updates).length > 0) {
+    const { data: updatedBiz, error: updateError } = await untyped
+      .from("businesses")
+      .update(updates)
+      .eq("id", businessId)
+      .select(BUSINESS_SELECT_COLUMNS)
+      .single();
+
+    if (updateError || !updatedBiz) {
+      throw mapBusinessDbError(updateError, "가게 정보 수정 중 오류가 발생했습니다.");
+    }
+    resultBiz = updatedBiz as Business;
   }
 
-  return updatedBiz as Business;
+  if (nextRegNum !== null) {
+    const rpcClient = supabase as unknown as {
+      rpc: (
+        fn: string,
+        args: Record<string, unknown>
+      ) => Promise<{ data: unknown; error: DbErrorLike | null }>;
+    };
+    const { error: regError } = await rpcClient.rpc(
+      "upsert_business_registration_number",
+      {
+        p_business_id: businessId,
+        p_registration_number: nextRegNum,
+      }
+    );
+    if (regError) {
+      throw mapBusinessDbError(regError, "사업자등록번호 저장 중 오류가 발생했습니다.");
+    }
+  }
+
+  return resultBiz;
 }
 
 /**
@@ -492,7 +609,8 @@ export async function updateBusinessForMerchant(
  */
 export async function submitBusinessForMerchant(
   supabase: SupabaseClient<Database>,
-  businessId: string
+  businessId: string,
+  registrationNumber?: string | null
 ): Promise<Business> {
   const untyped = supabase as unknown as {
     rpc: (
@@ -501,9 +619,31 @@ export async function submitBusinessForMerchant(
     ) => Promise<{ data: unknown; error: DbErrorLike | null }>;
   };
 
-  const { data, error } = await untyped.rpc("submit_business_for_review", {
+  if (registrationNumber !== undefined && registrationNumber !== null) {
+    const parsedSubmit = submitBusinessSchema.safeParse({
+      registration_number: registrationNumber,
+    });
+    if (!parsedSubmit.success) {
+      const firstMsg =
+        parsedSubmit.error.issues[0]?.message ??
+        "사업자등록번호는 000-00-00000 형식(숫자 10자리)이어야 합니다.";
+      throw new AuthGuardError("INVALID_INPUT", 400, firstMsg);
+    }
+  }
+
+  const normalizedRegNum =
+    typeof registrationNumber === "string" && registrationNumber.trim() !== ""
+      ? registrationNumber.trim()
+      : null;
+
+  const rpcArgs: Record<string, unknown> = {
     p_business_id: businessId,
-  });
+  };
+  if (normalizedRegNum !== null) {
+    rpcArgs.p_registration_number = normalizedRegNum;
+  }
+
+  const { data, error } = await untyped.rpc("submit_business_for_review", rpcArgs);
 
   if (error || !data) {
     throw mapBusinessDbError(error, "심사 요청 중 오류가 발생했습니다.");

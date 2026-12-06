@@ -465,7 +465,7 @@ describe("TASK 08: Business Approval Validation & Admin Services", () => {
       const mockSupabase = {
         rpc: vi.fn().mockResolvedValue({
           data: null,
-          error: { code: "HM005", message: "not pending" },
+          error: { code: "HM005", message: "BUSINESS_NOT_PENDING" },
         }),
       } as unknown as SupabaseClient<Database>;
 
@@ -474,7 +474,46 @@ describe("TASK 08: Business Approval Validation & Admin Services", () => {
       ).rejects.toThrowError(
         expect.objectContaining({
           status: 422,
+          safeReasonCode: "HM005",
           userMessage: expect.stringContaining("심사 대기 중(pending)인 가게만"),
+        })
+      );
+    });
+
+    it("maps HM007 to 422 with verification-required message (separated from HM005)", async () => {
+      const mockSupabase = {
+        rpc: vi.fn().mockResolvedValue({
+          data: null,
+          error: { code: "HM007", message: "VERIFICATION_REQUIRED_FOR_APPROVAL" },
+        }),
+      } as unknown as SupabaseClient<Database>;
+
+      const err = await decideBusinessApproval(mockSupabase, "biz-1", {
+        decision: "approved",
+      }).catch((e) => e);
+
+      expect(err).toBeInstanceOf(AuthGuardError);
+      expect((err as AuthGuardError).status).toBe(422);
+      expect((err as AuthGuardError).safeReasonCode).toBe("HM007");
+      expect((err as AuthGuardError).userMessage).toContain("사업자등록번호 또는 인증 대기 정보");
+      expect((err as AuthGuardError).userMessage).not.toContain("심사 대기 중(pending)인 가게만");
+    });
+
+    it("also maps legacy HM005 with VERIFICATION_REQUIRED_FOR_APPROVAL message cleanly", async () => {
+      const mockSupabase = {
+        rpc: vi.fn().mockResolvedValue({
+          data: null,
+          error: { code: "HM005", message: "VERIFICATION_REQUIRED_FOR_APPROVAL" },
+        }),
+      } as unknown as SupabaseClient<Database>;
+
+      await expect(
+        decideBusinessApproval(mockSupabase, "biz-1", { decision: "approved" })
+      ).rejects.toThrowError(
+        expect.objectContaining({
+          status: 422,
+          safeReasonCode: "HM007",
+          userMessage: expect.stringContaining("사업자등록번호 또는 인증 대기 정보"),
         })
       );
     });

@@ -16,10 +16,12 @@ export default function BusinessDetailClient({ businessId }: BusinessDetailClien
   const [errorCode, setErrorCode] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
-  const fetchDetail = useCallback(async () => {
-    setIsLoading(true);
-    setErrorCode(null);
-    setErrorMessage(null);
+  const fetchDetail = useCallback(async (silent = false) => {
+    if (!silent) {
+      setIsLoading(true);
+      setErrorCode(null);
+      setErrorMessage(null);
+    }
 
     try {
       const res = await fetch(`/api/v1/merchant/businesses/${businessId}`, {
@@ -28,17 +30,23 @@ export default function BusinessDetailClient({ businessId }: BusinessDetailClien
       const data = await res.json();
 
       if (!res.ok || !data.ok) {
-        setErrorCode(data.error?.code || String(res.status));
-        setErrorMessage(data.error?.message || "가게 정보를 불러올 수 없습니다.");
+        if (!silent) {
+          setErrorCode(data.error?.code || String(res.status));
+          setErrorMessage(data.error?.message || "가게 정보를 불러올 수 없습니다.");
+        }
         return;
       }
 
       setBusiness(data.business);
     } catch (err: unknown) {
-      setErrorCode("NETWORK_ERROR");
-      setErrorMessage(err instanceof Error ? err.message : "네트워크 오류가 발생했습니다.");
+      if (!silent) {
+        setErrorCode("NETWORK_ERROR");
+        setErrorMessage(err instanceof Error ? err.message : "네트워크 오류가 발생했습니다.");
+      }
     } finally {
-      setIsLoading(false);
+      if (!silent) {
+        setIsLoading(false);
+      }
     }
   }, [businessId]);
 
@@ -119,7 +127,7 @@ export default function BusinessDetailClient({ businessId }: BusinessDetailClien
         <div className="flex gap-2 pt-2">
           <button
             type="button"
-            onClick={fetchDetail}
+            onClick={() => void fetchDetail(false)}
             className="inline-flex min-h-[44px] items-center justify-center rounded-xl bg-blue-600 px-4 py-2 text-xs font-semibold text-white hover:bg-blue-700"
           >
             다시 시도
@@ -191,6 +199,7 @@ export default function BusinessDetailClient({ businessId }: BusinessDetailClien
         mode="edit"
         onSuccess={(updated) => {
           setBusiness((prev) => (prev ? { ...prev, ...updated } : (updated as BusinessDetail)));
+          void fetchDetail(true);
         }}
       />
     </div>

@@ -150,6 +150,14 @@ async function runTests() {
     let lastIdempotencyKey = null;
     let createRequestPayload = null;
 
+    await page.route("**/api/v1/maps/kakao-quota", async (route) => {
+      return route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({ ok: true, data: { allowed: true } }),
+      });
+    });
+
     await page.route("**/api/v1/merchant/businesses**", async (route) => {
       const req = route.request();
       const method = req.method();
@@ -218,6 +226,20 @@ async function runTests() {
           my_role: "owner",
           members: [],
           hours: [],
+          verifications: body.registration_number
+            ? [
+                {
+                  id: "v-e2e-1",
+                  business_id: "c1111111-2222-4333-8444-555555555555",
+                  submitted_by: "customer-uuid-1",
+                  method: "document",
+                  status: "pending",
+                  reviewed_at: null,
+                  created_at: new Date().toISOString(),
+                },
+              ]
+            : [],
+          has_registration_number: Boolean(body.registration_number),
         };
 
         return route.fulfill({
@@ -236,6 +258,17 @@ async function runTests() {
         if (!mockBusinessStore) {
           return route.fulfill({ status: 404, body: JSON.stringify({ ok: false, error: { code: "NOT_FOUND" } }) });
         }
+        const submitBody = req.postDataJSON() || {};
+        if (!mockBusinessStore.has_registration_number && !submitBody.registration_number) {
+          return route.fulfill({
+            status: 422,
+            contentType: "application/json",
+            body: JSON.stringify({
+              ok: false,
+              error: { code: "HM008", message: "심사를 요청하려면 사업자등록번호를 입력해야 합니다." },
+            }),
+          });
+        }
         if (mockBusinessStore.registration_status === "pending") {
           return route.fulfill({
             status: 409,
@@ -245,6 +278,9 @@ async function runTests() {
               error: { code: "HM001", message: "이미 심사가 접수되어 대기 중인 가게입니다." },
             }),
           });
+        }
+        if (submitBody.registration_number) {
+          mockBusinessStore.has_registration_number = true;
         }
         mockBusinessStore.registration_status = "pending";
         mockBusinessStore.updated_at = new Date().toISOString();
@@ -267,6 +303,7 @@ async function runTests() {
           if (body.description !== undefined) mockBusinessStore.description = body.description;
           if (body.phone !== undefined) mockBusinessStore.phone = body.phone;
           if (body.website_url !== undefined) mockBusinessStore.website_url = body.website_url;
+          if (body.registration_number) mockBusinessStore.has_registration_number = true;
           mockBusinessStore.updated_at = new Date().toISOString();
         }
         return route.fulfill({
@@ -360,19 +397,23 @@ async function runTests() {
     }
     console.log("  ✓ Address search field confirmed visible.");
 
-    // 4.3 Form validation on empty submit
+    // 4.3 Form validation on empty submit -> unified missing-field message
     await page.click('[data-testid="business-form-submit-button"]');
     const formErrorAlert = await page.waitForSelector('[data-testid="business-form-error"]');
     const formErrorText = await formErrorAlert.textContent();
     if (!formErrorText?.includes("필수 입력 항목")) {
       throw new Error(`Expected validation error on empty form submit, got: ${formErrorText}`);
     }
-    console.log("  ✓ Form validation blocked empty submit.");
+    const nameMissingText = await page.textContent("#biz-name-error");
+    if (nameMissingText?.trim() !== "반드시 채워야 하는 값입니다.") {
+      throw new Error(`Expected exact missing-field message beneath #biz-name, got: ${nameMissingText}`);
+    }
+    console.log("  ✓ Form validation blocked empty submit with unified inline error.");
 
     // ------------------------------------------------------------------------
-    // Step 5: 가게 정보 정상 입력 및 신규 draft 생성
+    // Step 5: 가게 정보 입력 및 사업자등록번호 없이 임시저장(draft) 생성
     // ------------------------------------------------------------------------
-    console.log("\n>>> Step 5: Filling Business Info and Submitting Draft Creation...");
+    console.log("\n>>> Step 5: Filling Business Info and Saving Draft Without BRN...");
     await page.fill('input[name="name"]', "모바일 테스트 베이커리 건대점");
     await page.selectOption("#biz-category-select", "기타");
     await page.fill('input[name="category"]', "베이커리/디저트");
@@ -384,11 +425,10 @@ async function runTests() {
     await page.fill('input[name="address_detail"]', "1층");
     await page.fill('input[name="phone"]', "02-1234-5678");
     await page.fill('input[name="website_url"]', "https://instagram.com/test_bakery");
-    await page.fill('input[name="registration_number"]', "123-45-67890");
 
     await checkNoHorizontalOverflow("Filled Business Form");
 
-    // Click Save Draft button
+    // Click Save Draft button without BRN (must succeed for temp draft)
     await page.click('[data-testid="business-form-submit-button"]');
 
     // Wait for redirect to detail page (/merchant/businesses/c1111111-2222-4333-8444-555555555555)
@@ -403,10 +443,10 @@ async function runTests() {
     if (createRequestPayload.name !== "모바일 테스트 베이커리 건대점") {
       throw new Error("Payload name mismatch");
     }
-    if (createRequestPayload.registration_number !== "123-45-67890") {
-      throw new Error("Payload registration_number mismatch");
+    if (createRequestPayload.registration_number !== null) {
+      throw new Error("Expected registration_number null on draft save without BRN");
     }
-    console.log("  ✓ Draft created with x-idempotency-key and redirected to detail page.");
+    console.log("  ✓ Draft created without BRN (temp save) and redirected to detail page.");
 
     // ------------------------------------------------------------------------
     // Step 6: 상세 페이지에서 draft 뱃지 및 수정 폼 확인
@@ -433,9 +473,18 @@ async function runTests() {
     console.log("  ✓ Business details successfully updated.");
 
     // ------------------------------------------------------------------------
-    // Step 8: 심사 요청 후 pending 전이 및 상태 변경 확인
+    // Step 8: 사업자등록번호 미입력 심사 요청 차단 -> 입력 후 정상 심사 요청
     // ------------------------------------------------------------------------
-    console.log("\n>>> Step 8: Submitting Business for Review (draft -> pending)...");
+    console.log("\n>>> Step 8: Verifying BRN Required on Review Submit (draft -> pending)...");
+    await page.click('[data-testid="business-submit-review-button"]');
+    const regErrorEl = await page.waitForSelector("#biz-reg-error");
+    const regErrorText = await regErrorEl.textContent();
+    if (regErrorText?.trim() !== "반드시 채워야 하는 값입니다.") {
+      throw new Error(`Expected missing BRN error message, got: ${regErrorText}`);
+    }
+    await page.fill('input[name="registration_number"]', "000-00-00001");
+    await page.waitForFunction(() => !document.getElementById("biz-reg-error"));
+
     page.once("dialog", async (dialog) => {
       await dialog.accept();
     });

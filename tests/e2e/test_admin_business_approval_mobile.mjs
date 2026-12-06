@@ -193,6 +193,25 @@ async function runTests() {
           },
         ],
       },
+      "biz-pending-missing-verif": {
+        id: "biz-pending-missing-verif",
+        name: "인증누락 대기 테스트",
+        category: "카페",
+        road_address: "경기도 수원시 팔달구 테스트로 3",
+        address_detail: "1층",
+        latitude: 37.2636,
+        longitude: 127.0286,
+        phone: "031-000-0000",
+        website_url: null,
+        registration_status: "pending",
+        created_by: "applicant-uuid-3",
+        approved_by: null,
+        approved_at: null,
+        rejection_reason: null,
+        created_at: new Date().toISOString(),
+        updated_at: new Date().toISOString(),
+        verifications: [],
+      },
     };
 
     // Playwright route interception for Admin API
@@ -228,7 +247,10 @@ async function runTests() {
       }
 
       // Single detail endpoint
-      if (method === "GET" && url.match(/\/api\/v1\/admin\/businesses\/biz-pending-[12]/)) {
+      if (
+        method === "GET" &&
+        url.match(/\/api\/v1\/admin\/businesses\/biz-pending-(?:1|2|missing-verif)/)
+      ) {
         const id = url.split("/api/v1/admin/businesses/")[1]?.split("?")[0];
         const biz = mockStore[id];
         return route.fulfill({
@@ -268,6 +290,22 @@ async function runTests() {
     await page.waitForSelector('[data-testid="admin-businesses-container"]');
     await checkNoHorizontalOverflow("Admin Businesses List View");
     console.log("  ✓ Admin accessed business approval queue.");
+
+    // ------------------------------------------------------------------------
+    // Step 3.5: 검증 레코드 없는 pending 가게의 승인 버튼 비활성화 & 사유 안내 확인
+    // ------------------------------------------------------------------------
+    console.log("\n>>> Step 3.5: Checking Disabled Approve Guard for Store Missing Verification...");
+    await page.click('[data-testid="inspect-business-biz-pending-missing-verif"]');
+    await page.waitForSelector('[data-testid="admin-approval-blocked-notice"]');
+    const isApproveDisabled = await page.isDisabled('[data-testid="admin-approve-button"]');
+    const isRejectDisabled = await page.isDisabled('[data-testid="admin-reject-toggle-button"]');
+    if (!isApproveDisabled || isRejectDisabled) {
+      throw new Error(
+        `Expected approve disabled and reject enabled when verifications missing (approveDisabled=${isApproveDisabled}, rejectDisabled=${isRejectDisabled})`
+      );
+    }
+    await checkNoHorizontalOverflow("Admin Blocked Notice View");
+    console.log("  ✓ Missing-verification pending store blocks approval with clear guidance while keeping reject enabled.");
 
     // ------------------------------------------------------------------------
     // Step 4: 가게 상세 검증 및 비공개 사업자등록번호 확인
