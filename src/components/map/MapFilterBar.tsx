@@ -35,8 +35,11 @@ export default function MapFilterBar({
     >
       {/* 1행: 검색창 및 내 위치 버튼 */}
       <div className="flex items-center gap-2">
-        <div className="relative flex-1">
-          <div className="pointer-events-none absolute inset-y-0 left-0 flex items-center pl-3 text-slate-400">
+        <div className="relative min-w-0 flex-1">
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute inset-y-0 left-0 flex items-center pl-3 text-slate-500 dark:text-slate-400"
+          >
             <span>🔍</span>
           </div>
           <input
@@ -52,14 +55,14 @@ export default function MapFilterBar({
               }
             }}
             data-testid="map-search-input"
-            className="w-full rounded-xl border border-slate-300 bg-slate-50/70 py-2.5 pl-9 pr-8 text-xs text-slate-900 placeholder-slate-400 focus:border-blue-500 focus:bg-white focus:outline-none focus:ring-2 focus:ring-blue-500/20 dark:border-slate-700 dark:bg-slate-800 dark:text-white dark:placeholder-slate-500 dark:focus:bg-slate-850"
+            className="hm-search-input w-full min-w-0 rounded-xl border border-slate-300 bg-slate-50 py-2.5 pl-9 pr-8 text-xs text-slate-900 caret-slate-900 placeholder:text-slate-500 focus:border-blue-500 focus:bg-white focus:outline-none focus:ring-2 focus:ring-blue-500/20 dark:border-slate-700 dark:bg-slate-800 dark:text-white dark:caret-white dark:placeholder:text-slate-400 dark:focus:bg-slate-900"
           />
           {searchKeyword && (
             <button
               type="button"
               onClick={() => onSearchChange("")}
               data-testid="map-search-clear-btn"
-              className="absolute inset-y-0 right-0 flex items-center pr-2.5 text-xs text-slate-400 hover:text-slate-600 dark:hover:text-slate-300"
+              className="absolute inset-y-0 right-0 flex items-center pr-2.5 text-xs text-slate-500 hover:text-slate-700 dark:text-slate-400 dark:hover:text-slate-200"
               aria-label="검색어 지우기"
             >
               ✕
@@ -74,7 +77,7 @@ export default function MapFilterBar({
           disabled={isLocating}
           data-testid="current-location-btn"
           title="현재 위치로 이동"
-          className="flex min-h-[44px] min-w-[44px] items-center justify-center rounded-xl border border-slate-300 bg-white shadow-sm hover:bg-slate-50 active:scale-95 transition dark:border-slate-700 dark:bg-slate-800 dark:hover:bg-slate-750 disabled:opacity-50"
+          className="flex min-h-[44px] min-w-[44px] items-center justify-center rounded-xl border border-slate-300 bg-white shadow-sm hover:bg-slate-50 active:scale-95 transition dark:border-slate-700 dark:bg-slate-800 dark:hover:bg-slate-700 disabled:opacity-50"
         >
           {isLocating ? (
             <span className="animate-spin text-base">⏳</span>

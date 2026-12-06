@@ -3,6 +3,8 @@
  */
 
 import React from "react";
+import fs from "node:fs";
+import path from "node:path";
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { render, screen, fireEvent, waitFor, act } from "@testing-library/react";
 import * as locationLib from "@/lib/maps/location";
@@ -276,6 +278,54 @@ describe("TASK 16: Map Discovery UI - Cards, Filters, BottomSheet, Directions & 
 
       fireEvent.click(screen.getByTestId("filter-chip-partner"));
       expect(onFilterTypeChange).toHaveBeenCalledWith("partner");
+    });
+
+    it("검색창이 라이트·다크 모드 및 자동 다크 모드에서도 유효한 배경/글자/커서/placeholder 클래스를 유지한다", () => {
+      render(
+        <MapFilterBar
+          searchKeyword=""
+          onSearchChange={vi.fn()}
+          filterType="all"
+          onFilterTypeChange={vi.fn()}
+          onCurrentLocationClick={vi.fn()}
+        />
+      );
+
+      const input = screen.getByTestId("map-search-input");
+      const className = input.className;
+
+      expect(className).toContain("hm-search-input");
+      expect(className).toContain("bg-slate-50");
+      expect(className).toContain("focus:bg-white");
+      expect(className).toContain("text-slate-900");
+      expect(className).toContain("caret-slate-900");
+      expect(className).toContain("placeholder:text-slate-500");
+      expect(className).toContain("dark:bg-slate-800");
+      expect(className).toContain("dark:focus:bg-slate-900");
+      expect(className).toContain("dark:text-white");
+      expect(className).toContain("dark:caret-white");
+      expect(className).toContain("dark:placeholder:text-slate-400");
+      expect(className).not.toContain("slate-850");
+      expect(className).not.toContain("slate-750");
+
+      const currentLocationBtn = screen.getByTestId("current-location-btn");
+      expect(currentLocationBtn.className).not.toContain("slate-750");
+
+      const globalsCss = fs.readFileSync(
+        path.resolve(process.cwd(), "src/app/globals.css"),
+        "utf8"
+      );
+      expect(globalsCss).toContain("color-scheme: light dark");
+      expect(globalsCss).toContain(".hm-search-input");
+      expect(globalsCss).toContain("-webkit-text-fill-color: currentColor");
+      expect(globalsCss).toContain(".hm-search-input::placeholder");
+      expect(globalsCss).toContain(":is(:autofill, :-webkit-autofill)");
+
+      const layoutTsx = fs.readFileSync(
+        path.resolve(process.cwd(), "src/app/layout.tsx"),
+        "utf8"
+      );
+      expect(layoutTsx).toContain('colorScheme: "light dark"');
     });
   });
 
