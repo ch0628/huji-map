@@ -4,13 +4,14 @@
 
 import React from "react";
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { render, screen, fireEvent, waitFor } from "@testing-library/react";
+import { cleanup, render, screen, fireEvent, waitFor } from "@testing-library/react";
 import {
   createMerchantRestroomSchema,
   updateMerchantRestroomSchema,
   restroomHourInputSchema,
   normalizeRestroomHours,
 } from "@/lib/restrooms/merchant-validation";
+import { evaluateOperatingStatus } from "@/components/restroom/restroom-detail-shared";
 import RestroomForm from "@/components/restroom/RestroomForm";
 import RestroomPinManager from "@/components/restroom/RestroomPinManager";
 import RestroomPolicyManager from "@/components/restroom/RestroomPolicyManager";
@@ -30,6 +31,7 @@ describe("Partner Restroom Operating Hours, PIN Manager & Policy Display Regress
   });
 
   afterEach(() => {
+    cleanup();
     vi.unstubAllGlobals();
   });
 
@@ -55,6 +57,7 @@ describe("Partner Restroom Operating Hours, PIN Manager & Policy Display Regress
         { weekday: 1, is_closed: false, opens_at: "09:00", closes_at: "22:00" },
         { weekday: 5, is_closed: false, opens_at: "22:00", closes_at: "02:00" },
         { weekday: 0, is_closed: true, opens_at: "09:00", closes_at: "18:00" },
+        { weekday: 2, is_closed: false, opens_at: "00:00", closes_at: "24:00" },
       ]);
 
       expect(normalized[0]).toEqual({
@@ -78,6 +81,110 @@ describe("Partner Restroom Operating Hours, PIN Manager & Policy Display Regress
         closes_at: null,
         crosses_midnight: false,
       });
+      expect(normalized[3]).toEqual({
+        weekday: 2,
+        is_closed: false,
+        opens_at: "00:00:00",
+        closes_at: "24:00:00",
+        crosses_midnight: false,
+      });
+    });
+
+    it("supports 24:00 closing time and rejects invalid 24:xx or 24:00 opening/crosses_midnight", () => {
+      expect(
+        restroomHourInputSchema.safeParse({
+          weekday: 1,
+          is_closed: false,
+          opens_at: "00:00",
+          closes_at: "24:00",
+        }).success
+      ).toBe(true);
+
+      expect(
+        restroomHourInputSchema.safeParse({
+          weekday: 1,
+          is_closed: false,
+          opens_at: "09:00",
+          closes_at: "24:00",
+        }).success
+      ).toBe(true);
+
+      expect(
+        restroomHourInputSchema.safeParse({
+          weekday: 1,
+          is_closed: false,
+          opens_at: "24:00",
+          closes_at: "09:00",
+        }).success
+      ).toBe(false);
+
+      expect(
+        restroomHourInputSchema.safeParse({
+          weekday: 1,
+          is_closed: false,
+          opens_at: "09:00",
+          closes_at: "24:15",
+        }).success
+      ).toBe(false);
+
+      expect(
+        restroomHourInputSchema.safeParse({
+          weekday: 1,
+          is_closed: false,
+          opens_at: "09:00",
+          closes_at: "24:00",
+          crosses_midnight: true,
+        }).success
+      ).toBe(false);
+    });
+
+    it("evaluates 24:00 closing and midnight-crossing operating status consistently in KST", () => {
+      const hours = [
+        {
+          id: "h-fri",
+          weekday: 5,
+          opens_at: "22:00:00",
+          closes_at: "02:00:00",
+          is_closed: false,
+          crosses_midnight: true,
+        },
+        {
+          id: "h-sat",
+          weekday: 6,
+          opens_at: "00:00:00",
+          closes_at: "24:00:00",
+          is_closed: false,
+          crosses_midnight: false,
+        },
+        {
+          id: "h-sun",
+          weekday: 0,
+          opens_at: "09:00:00",
+          closes_at: "24:00:00",
+          is_closed: false,
+          crosses_midnight: false,
+        },
+      ];
+
+      // Saturday 01:00 KST (Friday overnight)
+      const satEarly = evaluateOperatingStatus(hours, [], new Date("2026-12-04T16:00:00Z"));
+      expect(satEarly.state).toBe("open");
+      expect(satEarly.todayText).toContain("22:00 ~ 익일 02:00");
+
+      // Saturday 23:55 KST (24h 00:00~24:00)
+      const satLate = evaluateOperatingStatus(hours, [], new Date("2026-12-05T14:55:00Z"));
+      expect(satLate.state).toBe("open");
+      expect(satLate.todayText).toBe("오늘 00:00 ~ 24:00");
+
+      // Sunday 08:30 KST (before 09:00~24:00)
+      const sunBefore = evaluateOperatingStatus(hours, [], new Date("2026-12-05T23:30:00Z"));
+      expect(sunBefore.state).toBe("closed");
+      expect(sunBefore.todayText).toBe("오늘 09:00 ~ 24:00");
+
+      // Sunday 23:45 KST (inside 09:00~24:00)
+      const sunNight = evaluateOperatingStatus(hours, [], new Date("2026-12-06T14:45:00Z"));
+      expect(sunNight.state).toBe("open");
+      expect(sunNight.todayText).toBe("오늘 09:00 ~ 24:00");
     });
 
     it("rejects non-closed day with missing times or identical start/end times", () => {
@@ -160,15 +267,24 @@ describe("Partner Restroom Operating Hours, PIN Manager & Policy Display Regress
       fireEvent.click(screen.getByTestId("address-search-button"));
       fireEvent.click(await screen.findByTestId("address-search-result-0"));
 
-      // Set Monday (1) to open 10:00~20:00, Sunday (0) to closed
+      // Set Monday (1) to open 10:17~20:43 (proves free 1-minute selection & 24h UI without <input type="time">)
+      expect(document.querySelector('input[type="time"]')).toBeNull();
+      expect(screen.getByTestId("restroom-hours-editor").textContent).not.toMatch(/오전|오후|AM|PM/);
+
       fireEvent.change(screen.getByTestId("hour-mode-1"), {
         target: { value: "open" },
       });
-      fireEvent.change(screen.getByTestId("hour-opens-1"), {
-        target: { value: "10:00" },
+      fireEvent.change(screen.getByTestId("hour-opens-hour-1"), {
+        target: { value: "10" },
       });
-      fireEvent.change(screen.getByTestId("hour-closes-1"), {
-        target: { value: "20:00" },
+      fireEvent.change(screen.getByTestId("hour-opens-minute-1"), {
+        target: { value: "17" },
+      });
+      fireEvent.change(screen.getByTestId("hour-closes-hour-1"), {
+        target: { value: "20" },
+      });
+      fireEvent.change(screen.getByTestId("hour-closes-minute-1"), {
+        target: { value: "43" },
       });
       fireEvent.change(screen.getByTestId("hour-mode-0"), {
         target: { value: "closed" },
@@ -185,10 +301,125 @@ describe("Partner Restroom Operating Hours, PIN Manager & Policy Display Regress
       expect(sentBody.latitude).toBe(37.2835);
       expect(sentBody.longitude).toBe(127.0158);
       expect(sentBody.hours).toEqual([
-        { weekday: 1, is_closed: false, opens_at: "10:00", closes_at: "20:00" },
+        { weekday: 1, is_closed: false, opens_at: "10:17", closes_at: "20:43" },
         { weekday: 0, is_closed: true, opens_at: null, closes_at: null },
       ]);
       expect(onSuccess).toHaveBeenCalled();
+    });
+
+    it("supports bulk apply (all, weekdays, weekend, custom days, 24h, closed) and individual edits afterward in edit mode", async () => {
+      const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({
+          ok: true,
+          data: { id: "rr-edit-1" },
+        }),
+      } as Response);
+
+      render(
+        <RestroomForm
+          businessId="11111111-1111-4111-8111-111111111111"
+          mode="edit"
+          initialData={{
+            id: "rr-edit-1",
+            name: "수정 테스트 화장실",
+            road_address: "경기도 수원시 팔달구 행궁로 1",
+            latitude: 37.2835,
+            longitude: 127.0158,
+          }}
+          initialHours={[
+            {
+              id: "h-1",
+              restroom_id: "rr-edit-1",
+              weekday: 1,
+              opens_at: "00:00:00",
+              closes_at: "24:00:00",
+              is_closed: false,
+              crosses_midnight: false,
+            },
+          ]}
+        />
+      );
+
+      // Existing 00:00 ~ 24:00 hour restored properly
+      expect((screen.getByTestId("hour-mode-1") as HTMLSelectElement).value).toBe("open");
+      expect((screen.getByTestId("hour-opens-hour-1") as HTMLSelectElement).value).toBe("00");
+      expect((screen.getByTestId("hour-closes-hour-1") as HTMLSelectElement).value).toBe("24");
+      expect((screen.getByTestId("hour-closes-minute-1") as HTMLSelectElement).disabled).toBe(true);
+
+      // 1) Apply 08:30 ~ 21:45 to weekdays
+      fireEvent.click(screen.getByTestId("bulk-days-weekdays"));
+      fireEvent.change(screen.getByTestId("bulk-hour-opens-hour"), {
+        target: { value: "08" },
+      });
+      fireEvent.change(screen.getByTestId("bulk-hour-opens-minute"), {
+        target: { value: "30" },
+      });
+      fireEvent.change(screen.getByTestId("bulk-hour-closes-hour"), {
+        target: { value: "21" },
+      });
+      fireEvent.change(screen.getByTestId("bulk-hour-closes-minute"), {
+        target: { value: "45" },
+      });
+      fireEvent.click(screen.getByTestId("bulk-apply-button"));
+
+      expect((screen.getByTestId("hour-opens-hour-1") as HTMLSelectElement).value).toBe("08");
+      expect((screen.getByTestId("hour-closes-minute-5") as HTMLSelectElement).value).toBe("45");
+      expect((screen.getByTestId("hour-mode-6") as HTMLSelectElement).value).toBe("unset");
+
+      // 2) Apply 24h to custom selected day (Saturday only)
+      fireEvent.click(screen.getByTestId("bulk-days-weekend"));
+      fireEvent.click(screen.getByTestId("bulk-day-0")); // uncheck Sunday -> Saturday only
+      fireEvent.click(screen.getByTestId("bulk-mode-24h"));
+      fireEvent.click(screen.getByTestId("bulk-apply-button"));
+
+      expect((screen.getByTestId("hour-mode-6") as HTMLSelectElement).value).toBe("open");
+      expect((screen.getByTestId("hour-opens-hour-6") as HTMLSelectElement).value).toBe("00");
+      expect((screen.getByTestId("hour-closes-hour-6") as HTMLSelectElement).value).toBe("24");
+      expect((screen.getByTestId("hour-mode-0") as HTMLSelectElement).value).toBe("unset");
+
+      // 3) Apply closed to Sunday
+      fireEvent.click(screen.getByTestId("bulk-day-6")); // uncheck Sat
+      fireEvent.click(screen.getByTestId("bulk-day-0")); // check Sun
+      fireEvent.click(screen.getByTestId("bulk-mode-closed"));
+      fireEvent.click(screen.getByTestId("bulk-apply-button"));
+      expect((screen.getByTestId("hour-mode-0") as HTMLSelectElement).value).toBe("closed");
+
+      // 4) Individually edit Friday after bulk apply to overnight 22:00 ~ 02:00
+      fireEvent.change(screen.getByTestId("hour-opens-hour-5"), {
+        target: { value: "22" },
+      });
+      fireEvent.change(screen.getByTestId("hour-opens-minute-5"), {
+        target: { value: "00" },
+      });
+      fireEvent.change(screen.getByTestId("hour-closes-hour-5"), {
+        target: { value: "02" },
+      });
+      fireEvent.change(screen.getByTestId("hour-closes-minute-5"), {
+        target: { value: "00" },
+      });
+
+      // 5) Individually toggle Wednesday to 24h using per-day 24시간 button
+      fireEvent.click(screen.getByTestId("hour-24h-3"));
+      expect((screen.getByTestId("hour-opens-hour-3") as HTMLSelectElement).value).toBe("00");
+      expect((screen.getByTestId("hour-closes-hour-3") as HTMLSelectElement).value).toBe("24");
+
+      fireEvent.click(screen.getByTestId("restroom-form-submit-button"));
+
+      await waitFor(() => {
+        expect(fetchSpy).toHaveBeenCalledTimes(1);
+      });
+
+      const sentBody = JSON.parse(fetchSpy.mock.calls[0][1]?.body as string);
+      expect(sentBody.hours).toEqual([
+        { weekday: 1, is_closed: false, opens_at: "08:30", closes_at: "21:45" },
+        { weekday: 2, is_closed: false, opens_at: "08:30", closes_at: "21:45" },
+        { weekday: 3, is_closed: false, opens_at: "00:00", closes_at: "24:00" },
+        { weekday: 4, is_closed: false, opens_at: "08:30", closes_at: "21:45" },
+        { weekday: 5, is_closed: false, opens_at: "22:00", closes_at: "02:00" },
+        { weekday: 6, is_closed: false, opens_at: "00:00", closes_at: "24:00" },
+        { weekday: 0, is_closed: true, opens_at: null, closes_at: null },
+      ]);
     });
   });
 

@@ -11,7 +11,8 @@ const LATITUDE_MAX = 90;
 const LONGITUDE_MIN = -180;
 const LONGITUDE_MAX = 180;
 
-const TIME_REGEX = /^([01]\d|2[0-3]):[0-5]\d(:[0-5]\d)?$/;
+const OPEN_TIME_REGEX = /^([01]\d|2[0-3]):[0-5]\d(:[0-5]\d)?$/;
+const CLOSE_TIME_REGEX = /^(([01]\d|2[0-3]):[0-5]\d(:[0-5]\d)?|24:00(:00)?)$/;
 const DATE_REGEX = /^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/;
 
 export const createRestroomSchema = z
@@ -222,12 +223,12 @@ export const restroomHourSchema = z
       .max(6, "요일은 0(일요일)부터 6(토요일) 사이여야 합니다."),
     opens_at: z
       .string()
-      .regex(TIME_REGEX, "올바른 시간 형식(HH:MM 또는 HH:MM:SS)을 입력해 주세요.")
+      .regex(OPEN_TIME_REGEX, "올바른 시간 형식(00:00~23:59)을 입력해 주세요.")
       .optional()
       .nullable(),
     closes_at: z
       .string()
-      .regex(TIME_REGEX, "올바른 시간 형식(HH:MM 또는 HH:MM:SS)을 입력해 주세요.")
+      .regex(CLOSE_TIME_REGEX, "올바른 시간 형식(00:00~24:00)을 입력해 주세요.")
       .optional()
       .nullable(),
     is_closed: z.boolean().default(false),
@@ -253,12 +254,12 @@ export const restroomHourExceptionSchema = z
     is_closed: z.boolean().default(false),
     opens_at: z
       .string()
-      .regex(TIME_REGEX, "올바른 시간 형식(HH:MM 또는 HH:MM:SS)을 입력해 주세요.")
+      .regex(OPEN_TIME_REGEX, "올바른 시간 형식(00:00~23:59)을 입력해 주세요.")
       .optional()
       .nullable(),
     closes_at: z
       .string()
-      .regex(TIME_REGEX, "올바른 시간 형식(HH:MM 또는 HH:MM:SS)을 입력해 주세요.")
+      .regex(CLOSE_TIME_REGEX, "올바른 시간 형식(00:00~24:00)을 입력해 주세요.")
       .optional()
       .nullable(),
     reason: z

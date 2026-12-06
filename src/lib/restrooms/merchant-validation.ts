@@ -5,7 +5,8 @@ const LATITUDE_MAX = 90;
 const LONGITUDE_MIN = -180;
 const LONGITUDE_MAX = 180;
 
-const TIME_REGEX = /^([01]\d|2[0-3]):[0-5]\d(:[0-5]\d)?$/;
+const OPEN_TIME_REGEX = /^([01]\d|2[0-3]):[0-5]\d(:[0-5]\d)?$/;
+const CLOSE_TIME_REGEX = /^(([01]\d|2[0-3]):[0-5]\d(:[0-5]\d)?|24:00(:00)?)$/;
 
 function normalizeTimeValue(time: string): string {
   const trimmed = time.trim();
@@ -23,13 +24,13 @@ export const restroomHourInputSchema = z
     opens_at: z
       .string()
       .trim()
-      .regex(TIME_REGEX, "시작 시간은 HH:MM 형식이어야 합니다.")
+      .regex(OPEN_TIME_REGEX, "시작 시간은 00:00~23:59 형식이어야 합니다.")
       .optional()
       .nullable(),
     closes_at: z
       .string()
       .trim()
-      .regex(TIME_REGEX, "종료 시간은 HH:MM 형식이어야 합니다.")
+      .regex(CLOSE_TIME_REGEX, "종료 시간은 00:00~24:00 형식이어야 합니다.")
       .optional()
       .nullable(),
     crosses_midnight: z.boolean().optional(),
@@ -50,6 +51,13 @@ export const restroomHourInputSchema = z
       ctx.addIssue({
         code: z.ZodIssueCode.custom,
         message: "시작 시간과 종료 시간은 같을 수 없습니다.",
+      });
+      return;
+    }
+    if (val.closes_at.slice(0, 5) === "24:00" && val.crosses_midnight === true) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: "종료 시각 24:00은 당일 자정 종료이므로 익일 운영으로 설정할 수 없습니다.",
       });
     }
   });
@@ -79,8 +87,10 @@ export function normalizeRestroomHours(
     }
     const opens = normalizeTimeValue(item.opens_at!);
     const closes = normalizeTimeValue(item.closes_at!);
-    const crossesMidnight =
-      typeof item.crosses_midnight === "boolean"
+    const isClose24 = closes.slice(0, 5) === "24:00";
+    const crossesMidnight = isClose24
+      ? false
+      : typeof item.crosses_midnight === "boolean"
         ? item.crosses_midnight
         : closes.slice(0, 5) < opens.slice(0, 5);
     return {

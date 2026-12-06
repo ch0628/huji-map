@@ -12,60 +12,21 @@ import type {
 import {
   createMerchantRestroomSchema,
   updateMerchantRestroomSchema,
-  type RestroomHourInput,
 } from "@/lib/restrooms/merchant-validation";
 import { setRestroomPinSchema } from "@/lib/access/crypto/types";
 import type { AddressSearchFn, AddressSearchResult } from "@/lib/maps/address-search";
 import AddressSearchField from "@/components/map/AddressSearchField";
 import { focusFirstErrorField } from "@/lib/forms/validation-ux";
+import OperatingHoursEditor, {
+  buildInitialHoursMap,
+  buildRestroomHoursPayload,
+  type WeekdayHourState,
+} from "@/components/restroom/OperatingHoursEditor";
 import RestroomPhotoManager, {
   uploadRestroomPhotoFile,
   type QueuedRestroomPhoto,
   type RestroomPhotoUploadFn,
 } from "@/components/restroom/RestroomPhotoManager";
-
-type WeekdayMode = "unset" | "open" | "closed";
-
-interface WeekdayHourState {
-  mode: WeekdayMode;
-  opensAt: string;
-  closesAt: string;
-}
-
-const WEEKDAY_DISPLAY_ORDER: ReadonlyArray<{ weekday: number; label: string }> = [
-  { weekday: 1, label: "월요일" },
-  { weekday: 2, label: "화요일" },
-  { weekday: 3, label: "수요일" },
-  { weekday: 4, label: "목요일" },
-  { weekday: 5, label: "금요일" },
-  { weekday: 6, label: "토요일" },
-  { weekday: 0, label: "일요일" },
-];
-
-function buildInitialHoursMap(
-  hoursList?: readonly Partial<RestroomHour>[]
-): Record<number, WeekdayHourState> {
-  const result: Record<number, WeekdayHourState> = {};
-  for (let d = 0; d <= 6; d++) {
-    result[d] = { mode: "unset", opensAt: "09:00", closesAt: "22:00" };
-  }
-  if (!hoursList || hoursList.length === 0) {
-    return result;
-  }
-  for (const h of hoursList) {
-    if (typeof h.weekday !== "number" || h.weekday < 0 || h.weekday > 6) continue;
-    if (h.is_closed) {
-      result[h.weekday] = { mode: "closed", opensAt: "09:00", closesAt: "22:00" };
-    } else if (h.opens_at && h.closes_at) {
-      result[h.weekday] = {
-        mode: "open",
-        opensAt: h.opens_at.slice(0, 5),
-        closesAt: h.closes_at.slice(0, 5),
-      };
-    }
-  }
-  return result;
-}
 
 export interface BusinessRestroomDefaults {
   name?: string;
@@ -195,76 +156,7 @@ export default function RestroomForm({
   const [serverError, setServerError] = useState<string | null>(null);
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
 
-  const updateDayHours = (weekday: number, patch: Partial<WeekdayHourState>) => {
-    setHoursByDay((prev) => ({
-      ...prev,
-      [weekday]: { ...prev[weekday], ...patch },
-    }));
-  };
-
-  const applyDailyPreset = () => {
-    setHoursByDay(() => {
-      const next: Record<number, WeekdayHourState> = {};
-      for (let d = 0; d <= 6; d++) {
-        next[d] = { mode: "open", opensAt: "09:00", closesAt: "22:00" };
-      }
-      return next;
-    });
-  };
-
-  const applyWeekdayOnlyPreset = () => {
-    setHoursByDay(() => {
-      const next: Record<number, WeekdayHourState> = {};
-      for (let d = 0; d <= 6; d++) {
-        if (d === 0 || d === 6) {
-          next[d] = { mode: "closed", opensAt: "09:00", closesAt: "18:00" };
-        } else {
-          next[d] = { mode: "open", opensAt: "09:00", closesAt: "18:00" };
-        }
-      }
-      return next;
-    });
-  };
-
-  const clearHoursPreset = () => {
-    setHoursByDay(buildInitialHoursMap([]));
-  };
-
-  const buildHoursPayload = (): { hours: RestroomHourInput[]; error: string | null } => {
-    const result: RestroomHourInput[] = [];
-    for (const { weekday, label } of WEEKDAY_DISPLAY_ORDER) {
-      const state = hoursByDay[weekday];
-      if (!state || state.mode === "unset") continue;
-      if (state.mode === "closed") {
-        result.push({
-          weekday,
-          is_closed: true,
-          opens_at: null,
-          closes_at: null,
-        });
-      } else {
-        if (!state.opensAt || !state.closesAt) {
-          return {
-            hours: [],
-            error: `${label} 운영시간의 시작·종료 시간을 모두 입력해 주세요.`,
-          };
-        }
-        if (state.opensAt.slice(0, 5) === state.closesAt.slice(0, 5)) {
-          return {
-            hours: [],
-            error: `${label}의 시작 시간과 종료 시간은 같을 수 없습니다.`,
-          };
-        }
-        result.push({
-          weekday,
-          is_closed: false,
-          opens_at: state.opensAt,
-          closes_at: state.closesAt,
-        });
-      }
-    }
-    return { hours: result, error: null };
-  };
+  const buildHoursPayload = () => buildRestroomHoursPayload(hoursByDay);
 
   const hasValidCoordinates =
     latitude !== null &&
@@ -1199,134 +1091,12 @@ export default function RestroomForm({
         </div>
 
         {/* 운영시간 설정 */}
-        <div className="space-y-2 pt-2">
-          <p className="text-xs font-semibold text-slate-700 dark:text-slate-300">
-            운영시간 설정 (선택)
-          </p>
-
-          <div className="flex flex-wrap gap-1.5">
-            <button
-              type="button"
-              onClick={applyDailyPreset}
-              data-testid="hours-preset-daily"
-              className="min-h-[36px] rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
-            >
-              매일 09:00~22:00
-            </button>
-            <button
-              type="button"
-              onClick={applyWeekdayOnlyPreset}
-              data-testid="hours-preset-weekday"
-              className="min-h-[36px] rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
-            >
-              평일 09:00~18:00 · 주말 휴무
-            </button>
-            <button
-              type="button"
-              onClick={clearHoursPreset}
-              data-testid="hours-preset-clear"
-              className="min-h-[36px] rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-600 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-400"
-            >
-              전체 미설정
-            </button>
-          </div>
-
-          {fieldErrors.hours && (
-            <p className="text-xs font-semibold text-rose-600 dark:text-rose-400">
-              ⚠️ {fieldErrors.hours}
-            </p>
-          )}
-
-          <div className="space-y-2">
-            {WEEKDAY_DISPLAY_ORDER.map(({ weekday, label }) => {
-              const state = hoursByDay[weekday] || {
-                mode: "unset",
-                opensAt: "09:00",
-                closesAt: "22:00",
-              };
-              const crossesMidnight =
-                state.mode === "open" &&
-                state.opensAt &&
-                state.closesAt &&
-                state.closesAt < state.opensAt;
-
-              return (
-                <div
-                  key={weekday}
-                  data-testid={`hour-row-${weekday}`}
-                  className="flex flex-col gap-2 rounded-xl border border-slate-200 bg-slate-50/70 p-2.5 dark:border-slate-800 dark:bg-slate-800/40"
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-xs font-bold text-slate-800 dark:text-slate-200">
-                      {label}
-                    </span>
-                    <select
-                      aria-label={`${label} 운영 상태`}
-                      data-testid={`hour-mode-${weekday}`}
-                      value={state.mode}
-                      onChange={(e) =>
-                        updateDayHours(weekday, {
-                          mode: e.target.value as WeekdayMode,
-                        })
-                      }
-                      className="min-h-[36px] rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-xs font-medium text-slate-800 focus:border-blue-500 focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-white"
-                    >
-                      <option value="unset">미설정</option>
-                      <option value="open">운영시간 입력</option>
-                      <option value="closed">휴무</option>
-                    </select>
-                  </div>
-
-                  {state.mode === "open" && (
-                    <div className="grid grid-cols-2 gap-2">
-                      <div className="min-w-0">
-                        <label
-                          htmlFor={`hour-opens-${weekday}`}
-                          className="block text-[10px] font-medium text-slate-500 dark:text-slate-400"
-                        >
-                          시작
-                        </label>
-                        <input
-                          id={`hour-opens-${weekday}`}
-                          data-testid={`hour-opens-${weekday}`}
-                          type="time"
-                          value={state.opensAt}
-                          onChange={(e) =>
-                            updateDayHours(weekday, { opensAt: e.target.value })
-                          }
-                          className="mt-0.5 block min-h-[40px] w-full min-w-0 rounded-lg border border-slate-300 bg-white px-2 py-1 text-xs text-slate-900 focus:border-blue-500 focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-white"
-                        />
-                      </div>
-                      <div className="min-w-0">
-                        <label
-                          htmlFor={`hour-closes-${weekday}`}
-                          className="block text-[10px] font-medium text-slate-500 dark:text-slate-400"
-                        >
-                          종료
-                        </label>
-                        <input
-                          id={`hour-closes-${weekday}`}
-                          data-testid={`hour-closes-${weekday}`}
-                          type="time"
-                          value={state.closesAt}
-                          onChange={(e) =>
-                            updateDayHours(weekday, { closesAt: e.target.value })
-                          }
-                          className="mt-0.5 block min-h-[40px] w-full min-w-0 rounded-lg border border-slate-300 bg-white px-3 py-1 text-xs text-slate-900 focus:border-blue-500 focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-white"
-                        />
-                      </div>
-                      {crossesMidnight && (
-                        <p className="col-span-2 text-[10px] font-medium text-indigo-700 dark:text-indigo-300">
-                          🌙 종료 시간이 시작 시간보다 빨라 익일({state.closesAt}) 종료로 저장됩니다.
-                        </p>
-                      )}
-                    </div>
-                  )}
-                </div>
-              );
-            })}
-          </div>
-        </div>
+        <OperatingHoursEditor
+          hoursByDay={hoursByDay}
+          onChange={setHoursByDay}
+          error={fieldErrors.hours}
+          onClearError={() => clearFieldError("hours")}
+        />
       </div>
 
       {/* 5. 화장실 사진 첨부 (신규 등록 시) */}

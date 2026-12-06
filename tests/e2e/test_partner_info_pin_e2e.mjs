@@ -287,12 +287,16 @@ async function run() {
     // 2A. Set operating hours: Mon 09:00~21:00, Tue 10:00~22:00, Sun closed
     console.log("\n>>> 3. Merchant sets operating hours (Mon/Tue open, Sun closed)...");
     await merchantPage.getByTestId("hour-mode-1").selectOption("open");
-    await merchantPage.getByTestId("hour-opens-1").fill("09:00");
-    await merchantPage.getByTestId("hour-closes-1").fill("21:00");
+    await merchantPage.getByTestId("hour-opens-hour-1").selectOption("09");
+    await merchantPage.getByTestId("hour-opens-minute-1").selectOption("00");
+    await merchantPage.getByTestId("hour-closes-hour-1").selectOption("21");
+    await merchantPage.getByTestId("hour-closes-minute-1").selectOption("00");
 
     await merchantPage.getByTestId("hour-mode-2").selectOption("open");
-    await merchantPage.getByTestId("hour-opens-2").fill("10:00");
-    await merchantPage.getByTestId("hour-closes-2").fill("22:00");
+    await merchantPage.getByTestId("hour-opens-hour-2").selectOption("10");
+    await merchantPage.getByTestId("hour-opens-minute-2").selectOption("00");
+    await merchantPage.getByTestId("hour-closes-hour-2").selectOption("22");
+    await merchantPage.getByTestId("hour-closes-minute-2").selectOption("00");
 
     await merchantPage.getByTestId("hour-mode-0").selectOption("closed");
 
@@ -330,7 +334,8 @@ async function run() {
       "Reload did not restore Monday open mode"
     );
     assert(
-      (await merchantPage.getByTestId("hour-opens-1").inputValue()) === "09:00",
+      (await merchantPage.getByTestId("hour-opens-hour-1").inputValue()) === "09" &&
+        (await merchantPage.getByTestId("hour-opens-minute-1").inputValue()) === "00",
       "Reload did not restore Monday opens_at"
     );
     assert(
@@ -338,8 +343,10 @@ async function run() {
       "Reload did not restore Sunday closed mode"
     );
 
-    await merchantPage.getByTestId("hour-opens-1").fill("08:30");
-    await merchantPage.getByTestId("hour-closes-1").fill("20:30");
+    await merchantPage.getByTestId("hour-opens-hour-1").selectOption("08");
+    await merchantPage.getByTestId("hour-opens-minute-1").selectOption("30");
+    await merchantPage.getByTestId("hour-closes-hour-1").selectOption("20");
+    await merchantPage.getByTestId("hour-closes-minute-1").selectOption("30");
     const saveHoursPromise2 = merchantPage.waitForResponse(
       (r) =>
         r.url().includes(`/api/v1/merchant/restrooms/${TARGET_RESTROOM_ID}`) &&

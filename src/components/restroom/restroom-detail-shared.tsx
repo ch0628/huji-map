@@ -56,13 +56,22 @@ const WEEKDAY_SHORT_TO_NUM: Record<string, number> = {
   Sat: 6,
 };
 
-function parseMinutes(hhmm: string | null | undefined): number | null {
+function parseMinutes(
+  hhmm: string | null | undefined,
+  options?: { allow24?: boolean }
+): number | null {
   if (!hhmm) return null;
-  const match = /^(\d{1,2}):(\d{2})/.exec(hhmm.trim());
+  const match = /^(\d{1,2}):(\d{2})(?::\d{2})?$/.exec(hhmm.trim());
   if (!match) return null;
   const h = Number(match[1]);
   const m = Number(match[2]);
-  if (!Number.isInteger(h) || !Number.isInteger(m) || h < 0 || h > 23 || m < 0 || m > 59) {
+  if (!Number.isInteger(h) || !Number.isInteger(m) || m < 0 || m > 59) {
+    return null;
+  }
+  if (h === 24 && m === 0 && options?.allow24) {
+    return 1440;
+  }
+  if (h < 0 || h > 23) {
     return null;
   }
   return h * 60 + m;
@@ -122,7 +131,7 @@ export function evaluateOperatingStatus(
       };
     }
     const openMin = parseMinutes(todayException.opens_at);
-    const closeMin = parseMinutes(todayException.closes_at);
+    const closeMin = parseMinutes(todayException.closes_at, { allow24: true });
     if (openMin === null || closeMin === null) {
       return {
         state: "unknown",
@@ -130,7 +139,10 @@ export function evaluateOperatingStatus(
         todayText: "운영시간 확인 필요",
       };
     }
-    const rangeText = `${todayException.opens_at!.slice(0, 5)} ~ ${todayException.closes_at!.slice(0, 5)}`;
+    const crossesMidnight = closeMin < openMin;
+    const rangeText = `${todayException.opens_at!.slice(0, 5)} ~ ${
+      crossesMidnight ? "익일 " : ""
+    }${todayException.closes_at!.slice(0, 5)}`;
     const isOpen =
       closeMin <= openMin
         ? minutes >= openMin
@@ -158,8 +170,8 @@ export function evaluateOperatingStatus(
     !yesterdayHour.is_closed &&
     yesterdayHour.crosses_midnight
   ) {
-    const yClose = parseMinutes(yesterdayHour.closes_at);
-    if (yClose !== null && minutes < yClose) {
+    const yClose = parseMinutes(yesterdayHour.closes_at, { allow24: true });
+    if (yClose !== null && yClose < 1440 && minutes < yClose) {
       const yRange = `${yesterdayHour.opens_at?.slice(0, 5) ?? ""} ~ 익일 ${yesterdayHour.closes_at?.slice(0, 5) ?? ""}`;
       return {
         state: "open",
@@ -187,7 +199,7 @@ export function evaluateOperatingStatus(
   }
 
   const openMin = parseMinutes(todayHour.opens_at);
-  const closeMin = parseMinutes(todayHour.closes_at);
+  const closeMin = parseMinutes(todayHour.closes_at, { allow24: true });
   if (openMin === null || closeMin === null) {
     return {
       state: "unknown",
@@ -196,11 +208,14 @@ export function evaluateOperatingStatus(
     };
   }
 
+  const effectiveCrossesMidnight =
+    Boolean(todayHour.crosses_midnight) && closeMin < 1440;
+
   const rangeText = `${todayHour.opens_at!.slice(0, 5)} ~ ${
-    todayHour.crosses_midnight ? "익일 " : ""
+    effectiveCrossesMidnight ? "익일 " : ""
   }${todayHour.closes_at!.slice(0, 5)}`;
 
-  const isOpen = todayHour.crosses_midnight
+  const isOpen = effectiveCrossesMidnight
     ? minutes >= openMin
     : minutes >= openMin && minutes < closeMin;
 
@@ -328,7 +343,9 @@ export function CompactOperatingHours({
                 ? "휴무"
                 : h.opens_at && h.closes_at
                 ? `${h.opens_at.slice(0, 5)} ~ ${
-                    h.crosses_midnight ? "익일 " : ""
+                    h.crosses_midnight && h.closes_at.slice(0, 5) !== "24:00"
+                      ? "익일 "
+                      : ""
                   }${h.closes_at.slice(0, 5)}`
                 : "운영시간 정보 없음"}
             </span>
